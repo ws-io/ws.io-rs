@@ -6,7 +6,7 @@
 # Source libs/common.sh before this file.
 
 # Constants/Variables
-WINDOWS_MSVC_LLVM_VERSION=23
+readonly WINDOWS_MSVC_LLVM_VERSION=23
 
 # Functions
 require_windows_msvc_host() {

@@ -15,10 +15,9 @@ categories.workspace = true
 keywords.workspace = true
 
 include = [
-  "/Cargo.toml",
   "/LICENSE*",
-  "/README.md",
   "/benches/**",
+  "/build.rs",
   "/examples/**",
   "/src/**",
   "/tests/**",
