@@ -56,6 +56,37 @@ jobs:
           flags: rust
           token: ${{ secrets.CODECOV_TOKEN }}
 
+  features:
+    name: Rust / Features
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          cache: false
+
+      - name: Install cargo-hack and mold
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-hack,mold
+
+      # Also covers `--no-default-features`.
+      - name: Check each feature
+        run: cargo hack check --each-feature --no-dev-deps
+
+      - name: Test without default features
+        run: cargo test --no-default-features
+
+      # Catches ungated docs linking to feature-gated items (`broken_intra_doc_links` is denied).
+      - name: Build docs without default features
+        run: cargo doc --no-default-features --no-deps
+
   msrv:
     name: Rust / MSRV
     runs-on: ubuntu-latest
