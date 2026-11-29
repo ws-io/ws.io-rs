@@ -41,11 +41,7 @@ jobs:
           tool: ${{ runner.os == 'Linux' && 'cargo-llvm-cov,mold' || 'cargo-llvm-cov' }}
 
       - name: Run tests with coverage
-        run: cargo coverage
-
-      - name: Generate lcov report
-        if: ${{ runner.os == 'Linux' }}
-        run: cargo llvm-cov report --lcov --output-path ./lcov.info --quiet
+        run: cargo ${{ runner.os == 'Linux' && 'coverage-generate' || 'coverage' }}
 
       - name: Upload coverage to Codecov
         if: ${{ runner.os == 'Linux' }}
@@ -56,8 +52,8 @@ jobs:
           flags: rust
           token: ${{ secrets.CODECOV_TOKEN }}
 
-  features:
-    name: Rust / Features
+  checks:
+    name: Rust / Checks
     runs-on: ubuntu-latest
 
     steps:
@@ -75,6 +71,12 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-hack,mold
+
+      - name: Check formatting
+        run: cargo format
+
+      - name: Run Clippy
+        run: cargo lint-strict
 
       # Also covers `--no-default-features`.
       - name: Check each feature
@@ -106,9 +108,11 @@ jobs:
         id: msrv
         run: echo "version=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)" >> "$GITHUB_OUTPUT"
 
+      # The action denies lint warnings by default, but an older compiler may warn about lints it does not know.
       - name: Set up Rust
         uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
+          build-warnings: warn
           cache: false
           toolchain: ${{ steps.msrv.outputs.version }}
 
