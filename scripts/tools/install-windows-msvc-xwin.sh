@@ -63,7 +63,7 @@ main() {
     lld-link --version
     cargo-xwin --version
 
-    log_success 'Windows MSVC xwin toolchain ready; use scripts/tools/cargo-xwin.sh or scripts/fix.sh -w'
+    log_success 'Windows MSVC xwin toolchain ready'
 }
 
 main "$@"
