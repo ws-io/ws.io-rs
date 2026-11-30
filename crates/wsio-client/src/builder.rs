@@ -257,9 +257,9 @@ impl WsIoClientBuilder {
     /// Registers an async modifier for the WebSocket HTTP request.
     ///
     /// The modifier runs once per connection attempt, before the
-    /// [`Self::connect_timeout`] starts. An error ends the attempt and the runtime
-    /// retries after [`Self::reconnect_delay`] (see [`Self::max_reconnect_delay`]). Disconnecting drops an in-flight
-    /// modifier future without undoing completed side effects.
+    /// [`Self::connect_timeout`] starts. An error or unwinding panic ends the attempt and
+    /// the runtime retries after [`Self::reconnect_delay`] (see [`Self::max_reconnect_delay`]).
+    /// Disconnecting drops an in-flight modifier future without undoing completed side effects.
     pub fn request_modifier<M, Fut>(mut self, modifier: M) -> Self
     where
         M: Fn(Request<()>) -> Fut + Send + Sync + 'static,

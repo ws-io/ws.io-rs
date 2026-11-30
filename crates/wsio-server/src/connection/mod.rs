@@ -66,6 +66,7 @@ use crate::{
             PendingEventBudget,
         },
         types::BoxAsyncUnaryResultHandler,
+        utils::call_catching_unwind,
     },
     namespace::{
         WsIoServerNamespace,
@@ -382,15 +383,23 @@ impl WsIoServerConnection {
         }
 
         let on_close_handler = self.on_close_handler.lock().take();
-        if let Some(on_close_handler) = on_close_handler
-            && let Err(_err) = timeout(
+        if let Some(on_close_handler) = on_close_handler {
+            match timeout(
                 self.namespace.config.settings.on_close_handler_timeout,
-                on_close_handler(Arc::clone(self)),
+                call_catching_unwind(|| on_close_handler(Arc::clone(self))),
             )
             .await
-        {
-            #[cfg(feature = "tracing")]
-            tracing::warn!(connection_id = self.id, error = %_err, "server close handler timed out");
+            {
+                Ok(Ok(_)) => {},
+                Ok(Err(_)) => {
+                    #[cfg(feature = "tracing")]
+                    tracing::error!(connection_id = self.id, "server close handler panicked");
+                },
+                Err(_err) => {
+                    #[cfg(feature = "tracing")]
+                    tracing::warn!(connection_id = self.id, error = %_err, "server close handler timed out");
+                },
+            }
         }
 
         // Handlers may capture this connection; dropping them breaks the reference cycle.
@@ -715,6 +724,7 @@ impl WsIoServerConnection {
         self.event_registry.on(event.as_ref(), handler)
     }
 
+    /// Registers a close handler. Cleanup continues if the handler unwinds or times out.
     pub fn on_close<H, Fut>(&self, handler: H)
     where
         H: Fn(Arc<WsIoServerConnection>) -> Fut + Send + Sync + 'static,
@@ -1213,6 +1223,40 @@ mod tests {
         connection.cleanup().await;
         drop(connection);
         assert!(weak.upgrade().is_none());
+    }
+
+    #[tokio::test]
+    async fn panicking_close_hook_still_releases_handlers_capturing_the_connection() {
+        for panics_in_future in [false, true] {
+            let (_server, connection, _, _) = new_connection(|builder| builder);
+            let captured = Arc::clone(&connection);
+            connection.on("e", move |_, _: Arc<()>| {
+                let _connection = Arc::clone(&captured);
+                async { Ok(()) }
+            });
+
+            let calls = Arc::new(AtomicUsize::new(0));
+            let observed = Arc::clone(&calls);
+            connection.on_close(move |_| {
+                if !panics_in_future {
+                    observed.fetch_add(1, Ordering::SeqCst);
+                    panic!("close hook panicked before returning its future");
+                }
+
+                let observed = Arc::clone(&observed);
+                async move {
+                    observed.fetch_add(1, Ordering::SeqCst);
+                    panic!("close hook future panicked");
+                }
+            });
+
+            let weak = Arc::downgrade(&connection);
+            connection.cleanup().await;
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            assert_eq!(connection.state.get(), ConnectionState::Closed);
+            drop(connection);
+            assert!(weak.upgrade().is_none());
+        }
     }
 
     #[tokio::test(start_paused = true)]

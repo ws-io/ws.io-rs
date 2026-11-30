@@ -10,7 +10,6 @@ use std::{
     },
     iter::once,
     mem,
-    panic::AssertUnwindSafe,
     pin::Pin,
     sync::{
         Arc,
@@ -25,7 +24,6 @@ use std::{
 
 use bytes::Bytes;
 use foldhash::HashMap;
-use futures_util::FutureExt;
 use serde::de::DeserializeOwned;
 use tokio::select;
 use tokio_util::sync::CancellationToken;
@@ -34,6 +32,7 @@ use crate::{
     error::WsIoResult,
     packet::codecs::WsIoPacketCodec,
     transport::PendingEvent,
+    utils::call_catching_unwind,
 };
 
 type DataDecoder = fn(&[u8], &WsIoPacketCodec) -> WsIoResult<Arc<dyn Any + Send + Sync>>;
@@ -403,15 +402,17 @@ async fn run_handler<C>(
     select! {
         biased;
         () = cancel_token.cancelled() => None,
-        // Calling the handler inside the async block also catches panics raised while creating its future.
-        result = AssertUnwindSafe(async move { handler(ctx, data).await }).catch_unwind() => Some(result),
+        result = call_catching_unwind(|| handler(ctx, data)) => Some(result),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::{
-        panic::catch_unwind,
+        panic::{
+            AssertUnwindSafe,
+            catch_unwind,
+        },
         sync::atomic::AtomicUsize,
     };
 

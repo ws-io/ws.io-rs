@@ -58,7 +58,10 @@ use crate::{
             shutdown_websocket_stream_tasks,
             write_websocket_messages,
         },
-        utils::lifecycle::WsIoLifecycleCompletionSlot,
+        utils::{
+            call_catching_unwind,
+            lifecycle::WsIoLifecycleCompletionSlot,
+        },
     },
     session::WsIoClientSession,
 };
@@ -247,14 +250,22 @@ impl WsIoClientRuntime {
         if let Some(modifier) = &self.config.request_modifier {
             #[cfg(feature = "tracing")]
             tracing::trace!("applying WebSocket request modifier");
-            request = select! {
+            let result = select! {
                 biased;
                 () = cancel_token.cancelled() => return Ok(false),
-                result = modifier(request) => result.map_err(|source| WsIoError::Handler {
-                    handler: "request modifier",
-                    source: source.into(),
-                })?,
+                result = call_catching_unwind(|| modifier(request)) => result,
             };
+
+            let Ok(result) = result else {
+                #[cfg(feature = "tracing")]
+                tracing::error!("WebSocket request modifier panicked");
+                return Ok(false);
+            };
+
+            request = result.map_err(|source| WsIoError::Handler {
+                handler: "request modifier",
+                source: source.into(),
+            })?;
         }
 
         let websocket_handshake = connect_async_with_config(request, Some(self.config.websocket_config), false);
@@ -466,6 +477,7 @@ fn reconnect_delay(base: Duration, max: Option<Duration>, failures: u32) -> Dura
 mod tests {
     use std::{
         future::pending,
+        sync::atomic::AtomicUsize,
         time::Duration,
     };
 
@@ -578,6 +590,30 @@ mod tests {
         let config = &client.0.config;
         let bytes = config.packet_transformer.decode(bytes).await.unwrap();
         config.packet_codec.decode(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn request_modifier_panics_are_retried() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let attempts = AtomicUsize::new(0);
+        let client = WsIoClient::builder(format!("ws://{address}/test"))
+            .unwrap()
+            .reconnect_delay(Duration::ZERO)
+            .request_modifier(move |request| {
+                let attempt = attempts.fetch_add(1, Ordering::Relaxed);
+                assert_ne!(attempt, 0, "panic while creating the modifier future");
+                async move {
+                    assert_ne!(attempt, 1, "panic while polling the modifier future");
+                    Ok(request)
+                }
+            })
+            .build()
+            .unwrap();
+
+        timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
+        drop(accept(&listener).await);
+        timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
     }
 
     #[tokio::test]

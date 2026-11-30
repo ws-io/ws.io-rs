@@ -42,6 +42,7 @@ use crate::{
             PendingEvent,
             PendingEventBudget,
         },
+        utils::call_catching_unwind,
     },
     runtime::WsIoClientRuntime,
 };
@@ -288,10 +289,9 @@ impl WsIoClientSession {
 
         // Runs inside the reconnect loop, so a panicking handler must not end that loop.
         if let Some(on_session_close_handler) = &self.runtime.config.on_session_close_handler {
-            let close_handler = AssertUnwindSafe(async { on_session_close_handler(Arc::clone(self)).await });
             match timeout(
                 self.runtime.config.on_session_close_handler_timeout,
-                close_handler.catch_unwind(),
+                call_catching_unwind(|| on_session_close_handler(Arc::clone(self))),
             )
             .await
             {

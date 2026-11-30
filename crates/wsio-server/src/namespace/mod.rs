@@ -1,15 +1,19 @@
-use std::sync::{
-    Arc,
-    Weak,
-    atomic::{
-        AtomicBool,
-        Ordering,
+use std::{
+    panic::AssertUnwindSafe,
+    sync::{
+        Arc,
+        Weak,
+        atomic::{
+            AtomicBool,
+            Ordering,
+        },
     },
 };
 
 use dashmap::DashMap;
 use foldhash::fast::RandomState;
 use futures_util::{
+    FutureExt,
     SinkExt,
     StreamExt,
 };
@@ -227,32 +231,31 @@ impl WsIoServerNamespace {
         ));
 
         let cancel_token = connection.cancel_token();
-        let connection_lifecycle = async {
-            let init_result = select! {
-                biased;
-                () = cancel_token.cancelled() => return,
-                result = connection.init() => result,
-            };
+        select! {
+            biased;
+            () = cancel_token.cancelled() => {},
+            result = AssertUnwindSafe(connection.init()).catch_unwind() => match result {
+                Ok(Ok(())) => {
+                    #[cfg(feature = "tracing")]
+                    tracing::debug!(connection_id = connection.id(), "server connection initialized");
 
-            if let Err(_err) = init_result {
-                #[cfg(feature = "tracing")]
-                tracing::debug!(
-                    connection_id = connection.id(),
-                    error = &_err as &(dyn std::error::Error + 'static),
-                    "server connection initialization failed"
-                );
+                    cancel_token.cancelled().await;
+                },
+                Ok(Err(_err)) => {
+                    #[cfg(feature = "tracing")]
+                    tracing::debug!(
+                        connection_id = connection.id(),
+                        error = &_err as &(dyn std::error::Error + 'static),
+                        "server connection initialization failed"
+                    );
+                },
+                Err(_) => {
+                    #[cfg(feature = "tracing")]
+                    tracing::error!(connection_id = connection.id(), "server connection initialization panicked");
+                },
+            },
+        }
 
-                connection.close();
-            } else {
-                #[cfg(feature = "tracing")]
-                tracing::debug!(connection_id = connection.id(), "server connection initialized");
-            }
-
-            cancel_token.cancelled().await;
-        };
-
-        // Either transport task ending cancels the connection, which also ends the lifecycle.
-        connection_lifecycle.await;
         connection.close();
         shutdown_websocket_stream_tasks(
             read_ws_stream_task,
@@ -649,6 +652,36 @@ mod tests {
 
         assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
         (client, http_task)
+    }
+
+    #[tokio::test]
+    async fn panicking_init_request_closes_the_websocket_and_runs_cleanup() {
+        for panic_on_call in [true, false] {
+            let server = WsIoServer::builder().build().unwrap();
+            let closed = CancellationToken::new();
+            let on_close = closed.clone();
+            server
+                .new_namespace_builder("/test")
+                .with_init_request::<_, _, ()>(move |connection| {
+                    let on_close = on_close.clone();
+                    connection.on_close(move |_| {
+                        on_close.cancel();
+                        async { Ok(()) }
+                    });
+
+                    assert!(!panic_on_call, "panic creating the init request future");
+                    async { panic!("panic polling the init request future") }
+                })
+                .register()
+                .unwrap();
+
+            let (mut client, http_task) = connect_client(&server).await;
+            let message = timeout(TEST_TIMEOUT, client.next()).await.unwrap().unwrap().unwrap();
+            assert!(matches!(message, Message::Close(_)), "{message:?}");
+            client.flush().await.unwrap();
+            timeout(TEST_TIMEOUT, closed.cancelled()).await.unwrap();
+            timeout(TEST_TIMEOUT, http_task).await.unwrap().unwrap();
+        }
     }
 
     #[tokio::test]

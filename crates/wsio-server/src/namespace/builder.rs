@@ -210,7 +210,7 @@ impl WsIoServerNamespaceBuilder {
     /// before the server init packet is queued.
     ///
     /// Returned data is encoded with the namespace codec into that packet. A handler error,
-    /// encoding error, or timeout aborts connection setup.
+    /// unwinding panic, encoding error, or timeout aborts connection setup.
     pub fn with_init_request<H, Fut, D>(mut self, handler: H) -> Self
     where
         H: Fn(Arc<WsIoServerConnection>) -> Fut + Send + Sync + 'static,
