@@ -12,10 +12,7 @@ use std::{
 pub type WsIoBoxError = Box<dyn Error + Send + Sync + 'static>;
 pub type WsIoResult<T> = anyhow::Result<T, WsIoError>;
 
-/// Errors produced by ws.io; each variant is a case callers handle differently.
-///
-/// Wrapped causes, including errors returned by user callbacks, custom codecs, and custom
-/// transformers, are exposed through [`Error::source`] rather than repeated in `Display`.
+/// [`Error::source`] exposes wrapped causes omitted from `Display`.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum WsIoError {
@@ -29,7 +26,6 @@ pub enum WsIoError {
     #[error("event name cannot be empty")]
     EmptyEventName,
 
-    /// A user callback returned an error.
     #[error("{handler} handler failed")]
     Handler {
         handler: &'static str,
@@ -37,7 +33,6 @@ pub enum WsIoError {
         source: WsIoBoxError,
     },
 
-    /// A builder, register, or path setting was rejected.
     #[error("{message}")]
     InvalidConfig {
         message: String,
@@ -45,11 +40,9 @@ pub enum WsIoError {
         source: Option<WsIoBoxError>,
     },
 
-    /// The client, server, namespace, connection, or session is closed or not yet usable.
     #[error("cannot {action} in state {state}")]
     InvalidState { action: &'static str, state: String },
 
-    /// A packet exceeds a configured or wire-format size limit.
     #[error("message exceeds {limit_name} ({size} > {limit} bytes)")]
     MessageTooLarge {
         limit: usize,
@@ -64,7 +57,7 @@ pub enum WsIoError {
     #[error("{operation} timed out after {timeout:?}")]
     Timeout { operation: &'static str, timeout: Duration },
 
-    /// The packet transformer failed for a reason other than a size limit.
+    /// Size-limit failures are reported as [`Self::MessageTooLarge`] instead.
     #[error("packet transformer failed to {operation}")]
     Transformer {
         operation: WsIoTransformerOperation,

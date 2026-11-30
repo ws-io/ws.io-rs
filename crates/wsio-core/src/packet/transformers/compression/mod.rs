@@ -40,6 +40,7 @@ use crate::error::{
     WsIoTransformerOperation,
 };
 
+// Require a meaningful reduction before shrinking an allocation retained by queued frames.
 const MIN_FRAME_CAPACITY_SAVINGS: usize = 4 * 1024;
 
 #[inline]
@@ -177,7 +178,6 @@ impl WsIoPacketCompressionTransformer {
                 output.extend_from_slice(&bytes);
             }
 
-            // Queued frames retain the compressor's allocation for as long as any sender holds a clone.
             let spare = output.capacity() - output.len();
             if spare >= MIN_FRAME_CAPACITY_SAVINGS {
                 return Ok(output.into_boxed_slice().into());
@@ -309,75 +309,51 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn payloads_over_the_size_limit_are_rejected_on_encode_and_decode() {
+    async fn size_limit_applies_to_encode_and_decode_at_zero_and_positive_limits() {
+        let backends: [fn(usize, usize) -> WsIoPacketCompressionTransformer; _] = [
+            #[cfg(feature = "packet-transformer-lz4")]
+            |compression_threshold, max_decompressed_size| {
+                WsIoPacketCompressionTransformer::lz4(WsIoPacketLz4TransformerConfig {
+                    compression_threshold,
+                    max_decompressed_size,
+                    ..WsIoPacketLz4TransformerConfig::default()
+                })
+            },
+            #[cfg(feature = "packet-transformer-zstd")]
+            |compression_threshold, max_decompressed_size| {
+                WsIoPacketCompressionTransformer::zstd(WsIoPacketZstdTransformerConfig {
+                    compression_threshold,
+                    max_decompressed_size,
+                    ..WsIoPacketZstdTransformerConfig::default()
+                })
+            },
+        ];
         for compression_threshold in [0, usize::MAX] {
-            let transformers = [
-                #[cfg(feature = "packet-transformer-lz4")]
-                (
-                    WsIoPacketCompressionTransformer::lz4(WsIoPacketLz4TransformerConfig {
-                        compression_threshold,
-                        ..WsIoPacketLz4TransformerConfig::default()
-                    }),
-                    WsIoPacketCompressionTransformer::lz4(WsIoPacketLz4TransformerConfig {
-                        compression_threshold,
-                        max_decompressed_size: 128,
-                        ..WsIoPacketLz4TransformerConfig::default()
-                    }),
-                ),
-                #[cfg(feature = "packet-transformer-zstd")]
-                (
-                    WsIoPacketCompressionTransformer::zstd(WsIoPacketZstdTransformerConfig {
-                        compression_threshold,
-                        ..WsIoPacketZstdTransformerConfig::default()
-                    }),
-                    WsIoPacketCompressionTransformer::zstd(WsIoPacketZstdTransformerConfig {
-                        compression_threshold,
-                        max_decompressed_size: 128,
-                        ..WsIoPacketZstdTransformerConfig::default()
-                    }),
-                ),
-            ];
+            for transformer in backends {
+                for limit in [0, 128] {
+                    let strict = transformer(compression_threshold, limit);
+                    let input = Bytes::from(vec![b'a'; limit]);
+                    let encoded = strict.encode(input.clone()).await.unwrap();
+                    assert_eq!(strict.decode(encoded).await.unwrap(), input);
 
-            for (permissive, strict) in transformers {
-                let input = Bytes::from(vec![b'a'; 129]);
-                let encoded = permissive.encode(input.clone()).await.unwrap();
-                assert_eq!(encoded[0] & 1 != 0, compression_threshold == 0);
-                assert_eq!(permissive.decode(encoded.clone()).await.unwrap(), input);
-                for result in [strict.decode(encoded).await, strict.encode(input).await] {
-                    assert!(matches!(
-                        result,
-                        Err(WsIoError::MessageTooLarge {
-                            limit: 128,
-                            size: 129,
-                            ..
-                        })
-                    ));
+                    let size = limit + 1;
+                    let permissive = transformer(compression_threshold, size);
+                    let input = Bytes::from(vec![b'a'; size]);
+                    let encoded = permissive.encode(input.clone()).await.unwrap();
+                    assert_eq!(encoded[0] & 1 != 0, limit == 128 && compression_threshold == 0);
+                    assert_eq!(permissive.decode(encoded.clone()).await.unwrap(), input);
+                    for result in [strict.decode(encoded).await, strict.encode(input).await] {
+                        assert!(matches!(
+                            result,
+                            Err(WsIoError::MessageTooLarge {
+                                limit: actual_limit,
+                                size: actual_size,
+                                ..
+                            }) if actual_limit == limit && actual_size == size
+                        ));
+                    }
                 }
             }
-        }
-    }
-
-    #[tokio::test]
-    async fn zero_size_limit_accepts_only_empty_payloads() {
-        let transformers = [
-            #[cfg(feature = "packet-transformer-lz4")]
-            WsIoPacketCompressionTransformer::lz4(WsIoPacketLz4TransformerConfig {
-                compression_threshold: 0,
-                max_decompressed_size: 0,
-                ..WsIoPacketLz4TransformerConfig::default()
-            }),
-            #[cfg(feature = "packet-transformer-zstd")]
-            WsIoPacketCompressionTransformer::zstd(WsIoPacketZstdTransformerConfig {
-                compression_threshold: 0,
-                max_decompressed_size: 0,
-                ..WsIoPacketZstdTransformerConfig::default()
-            }),
-        ];
-
-        for transformer in transformers {
-            assert!(transformer.encode(Bytes::from_static(b"x")).await.is_err());
-            let encoded = transformer.encode(Bytes::new()).await.unwrap();
-            assert_eq!(transformer.decode(encoded).await.unwrap(), Bytes::new());
         }
     }
 

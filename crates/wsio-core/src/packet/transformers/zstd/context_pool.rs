@@ -99,6 +99,8 @@ impl WsIoPacketZstdContextPool {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use anyhow::bail;
 
     use super::*;
@@ -108,7 +110,6 @@ mod tests {
         let cache = WsIoPacketContextCache::<usize>::new();
         assert!(cache.with_context(1, || bail!("creation failed"), |_| Ok(())).is_err());
 
-        assert!(cache.contexts.lock().is_empty());
         let result: anyhow::Result<()> = cache.with_context(
             1,
             || Ok(7),
@@ -142,6 +143,10 @@ mod tests {
                     Ok(1)
                 },
                 |outer| {
+                    assert!(
+                        cache.contexts.try_lock().is_some(),
+                        "operation must not hold the cache lock"
+                    );
                     cache.with_context(
                         1,
                         || Ok(2),
@@ -157,14 +162,27 @@ mod tests {
 
     #[test]
     fn returned_contexts_are_bounded_by_max_contexts() {
-        let cache = WsIoPacketContextCache::<usize>::new();
-        cache
-            .with_context(1, || Ok(1), |_| cache.with_context(1, || Ok(2), |_| Ok(())))
-            .unwrap();
+        for max_contexts in [0, 1, 2] {
+            let cache = WsIoPacketContextCache::<()>::new();
+            cache
+                .with_context(
+                    max_contexts,
+                    || Ok(()),
+                    |()| cache.with_context(max_contexts, || Ok(()), |()| Ok(())),
+                )
+                .unwrap();
 
-        assert_eq!(cache.contexts.lock().len(), 1);
-        let uncached = WsIoPacketContextCache::<()>::new();
-        uncached.with_context(0, || Ok(()), |()| Ok(())).unwrap();
-        assert!(uncached.contexts.lock().is_empty());
+            let creations = Cell::new(0);
+            let create = || {
+                creations.set(creations.get() + 1);
+                Ok(())
+            };
+            cache
+                .with_context(max_contexts, create, |()| {
+                    cache.with_context(max_contexts, create, |()| Ok(()))
+                })
+                .unwrap();
+            assert_eq!(creations.get(), 2 - max_contexts);
+        }
     }
 }

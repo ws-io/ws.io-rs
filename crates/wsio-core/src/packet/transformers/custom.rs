@@ -1,18 +1,12 @@
 use async_trait::async_trait;
 use bytes::Bytes;
 
-/// An asynchronous transformation of complete encoded ws.io packets, such as
-/// encryption or compression; peers must use compatible implementations.
+/// Encoding runs after the packet codec and decoding before it. Use [`async_trait::async_trait`]
+/// on implementations. Calls may run concurrently. Document which side effects survive a dropped
+/// future and whether the transformer can be reused after cancellation.
 ///
-/// Encoding runs after the packet codec and decoding before it. Implementations
-/// must use [`async_trait::async_trait`]. Calls may run concurrently, and callers
-/// may drop a future before it completes; implementations must document side
-/// effects that survive cancellation and whether they remain reusable afterward.
-///
-/// Client-to-server transformed packets must not contain exactly one byte. The
-/// server treats every one-byte binary WebSocket frame as a client heartbeat
-/// and ignores it before decoding. Server-to-client one-byte frames are passed
-/// to the client's decoder instead.
+/// The server consumes one-byte binary WebSocket frames as heartbeats before decoding. The client
+/// passes them to the decoder.
 #[async_trait]
 pub trait WsIoPacketCustomTransformer: Send + Sync + 'static {
     async fn decode(&self, bytes: &[u8]) -> anyhow::Result<Bytes>;

@@ -41,7 +41,7 @@ type HandlerResult = std::thread::Result<anyhow::Result<()>>;
 
 static EMPTY_EVENT_DATA: LazyLock<EventData> = LazyLock::new(|| Arc::new(()));
 
-/// A dispatch keeps its snapshot while registrations change. The first handler fits inside the Arc.
+// The first handler fits inside the Arc allocation.
 type Handlers<C> = Arc<SmallVec<[(u32, Handler<C>); 1]>>;
 
 struct EventEntry<C> {
@@ -92,12 +92,9 @@ impl<C: Send + Sync + 'static> WsIoEventRegistry<C> {
         }
     }
 
-    /// Dispatches one event packet and waits until all selected handlers finish or are canceled.
-    ///
-    /// Handlers run concurrently in unspecified order: a single handler inline,
-    /// multiple handlers in separate tasks. Without payload data, only handlers
-    /// registered for `()` run. Handler errors and panics do not fail dispatch and
-    /// are logged when the `tracing` feature is enabled.
+    /// Dispatch holds a snapshot of the registrations. A single handler runs inline, while multiple
+    /// handlers run in separate tasks in unspecified order. Absent payloads reach only `()` handlers.
+    /// Handler errors and panics are isolated and logged when `tracing` is enabled.
     ///
     /// # Errors
     ///
@@ -110,9 +107,8 @@ impl<C: Send + Sync + 'static> WsIoEventRegistry<C> {
     ///
     /// # Cancellation safety
     ///
-    /// Canceling `cancel_token` drops unfinished handler futures. Dropping this
-    /// dispatch future drops its inline handler future or aborts its handler tasks.
-    /// Neither action rolls back completed side effects; retrying may invoke handlers again.
+    /// Canceling `cancel_token` or dropping the dispatch future releases unfinished handlers.
+    /// Completed side effects survive either action.
     #[inline]
     pub async fn dispatch_event_packet(
         &self,
@@ -187,16 +183,16 @@ impl<C: Send + Sync + 'static> WsIoEventRegistry<C> {
         Ok(())
     }
 
-    /// Dispatches queued events in order, holding each byte permit until its handlers finish.
-    /// Stops when cancelled, the queue ends, or the context is no longer ready at dequeue.
+    /// Dispatches one event at a time in queue order. Checks readiness again after dequeue and
+    /// stops when it is lost.
     ///
     /// # Errors
     ///
-    /// Returns the first payload decoding error from [`Self::dispatch_event_packet`].
+    /// Stops at the first payload decoding error from [`Self::dispatch_event_packet`] and returns it.
     ///
     /// # Panics
     ///
-    /// Panics if multiple handlers are spawned outside a Tokio runtime.
+    /// Panics under the same conditions as [`Self::dispatch_event_packet`].
     pub async fn dispatch_queued_events(
         &self,
         ctx: &Arc<C>,
@@ -229,9 +225,8 @@ impl<C: Send + Sync + 'static> WsIoEventRegistry<C> {
         Ok(())
     }
 
-    /// Removes every handler and drops later registrations, so handlers that capture the
-    /// registry's owner cannot keep it alive after it shuts down. Dispatches already in progress
-    /// keep running their handlers.
+    /// Drops later registrations too, so handlers that capture the registry's owner cannot keep
+    /// it alive after shutdown.
     #[inline]
     pub fn close(&self) {
         let event_entries = {
@@ -371,7 +366,6 @@ fn log_handler_result(_event: &str, _result: HandlerResult) {
     }
 }
 
-/// Runs one handler with panic isolation, returning `None` when canceled first.
 #[inline]
 async fn run_handler<C>(
     handler: &Handler<C>,
@@ -437,7 +431,6 @@ mod tests {
             .is_err()
         );
 
-        // Removing every handler releases the payload type, so registering another type must not panic.
         registry.off("e");
         registry.on("e", async |_, _: Arc<String>| Ok(()));
         let id = registry.on("other", async |_, _: Arc<()>| Ok(()));
@@ -633,9 +626,8 @@ mod tests {
             cancel.cancel();
             // Use a side-effect assertion: handler panics are intentionally swallowed by dispatch.
             let count = Arc::new(AtomicUsize::new(0));
-            let observed = Arc::clone(&count);
             for _ in 0..handlers {
-                let observed = Arc::clone(&observed);
+                let observed = Arc::clone(&count);
                 registry.on("e", move |_, _: Arc<()>| {
                     observed.fetch_add(1, Ordering::SeqCst);
                     async { Ok(()) }

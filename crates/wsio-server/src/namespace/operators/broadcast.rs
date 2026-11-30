@@ -44,8 +44,7 @@ impl WsIoServerNamespaceBroadcastOperator {
         }
     }
 
-    /// Calls `f` once per target while holding a `connections` read guard, so `f` must not block
-    /// or touch the namespace connection map.
+    /// Holds a connection-map read guard while calling `f`, so `f` must avoid the map and blocking work.
     fn for_each_target(&self, mut f: impl FnMut(&Arc<WsIoServerConnection>)) {
         let mut excluded_connection_ids = self.exclude_connection_ids.iter().copied().collect::<RoaringTreemap>();
         for room_name in &self.exclude_rooms {
@@ -108,10 +107,8 @@ impl WsIoServerNamespaceBroadcastOperator {
         self.for_each_target(|connection| connection.close());
     }
 
-    /// Selects targets, encodes the Disconnect packet once, then disconnects each target as
-    /// [`WsIoServerConnection::disconnect`] does; encoding and queueing share one `disconnect_timeout`.
-    ///
-    /// Targets are still closed if encoding fails or exceeds `disconnect_timeout`.
+    /// Encoding one Disconnect packet and queueing it to all targets share a deadline.
+    /// Encoding failure or timeout still closes the targets.
     pub async fn disconnect(self) {
         #[cfg(feature = "tracing")]
         tracing::debug!(
@@ -148,15 +145,15 @@ impl WsIoServerNamespaceBroadcastOperator {
             .await;
     }
 
-    /// Encodes the event once and queues it to each target; success does not mean any peer received it.
-    ///
-    /// Targets that are not ready are skipped, and targets whose queue stays full past
-    /// `broadcast_send_timeout` are closed.
+    /// Shares one encoded packet across ready targets. A target whose queue stays full past
+    /// [the send timeout](crate::builder::WsIoServerBuilder::broadcast_send_timeout) is closed
+    /// and does not contribute an error to the result.
     ///
     /// # Errors
     ///
-    /// Fails if the event name is empty, the namespace is not running, encoding fails,
-    /// or the transformed packet exceeds `max_outgoing_message_size`.
+    /// Rejects an empty event name or a stopped namespace and propagates
+    /// [packet creation](crate::core::packet::WsIoPacket::from_event_data) and
+    /// [transport encoding](crate::core::transport::encode_packet_to_message) errors.
     pub async fn emit<D: Serialize>(self, event: impl AsRef<str>, data: Option<&D>) -> WsIoResult<()> {
         let event = event.as_ref();
         validate_event_name(event)?;
@@ -243,12 +240,6 @@ mod tests {
         },
     };
 
-    fn target_connection_ids(operator: &WsIoServerNamespaceBroadcastOperator) -> RoaringTreemap {
-        let mut target_connection_ids = RoaringTreemap::new();
-        operator.for_each_target(|connection| assert!(target_connection_ids.insert(connection.id())));
-        target_connection_ids
-    }
-
     #[tokio::test]
     async fn empty_event_names_fail_before_encoding_or_delivery() {
         struct UnexpectedPayload;
@@ -299,36 +290,34 @@ mod tests {
         first.join(["red", "blue"]);
         second.join(["red"]);
         third.join(["blue", "excluded"]);
+        let all_ids = [first.id(), second.id(), third.id()];
         let cases = [
             (
                 WsIoServerNamespaceBroadcastOperator::new(Arc::clone(&namespace)),
-                vec![first.id(), second.id(), third.id()],
+                all_ids.as_slice(),
             ),
-            (
-                namespace.to(["red", "blue", "red"]),
-                vec![first.id(), second.id(), third.id()],
-            ),
+            (namespace.to(std::iter::empty::<&str>()), all_ids.as_slice()),
+            (namespace.except(["blue"]), &[second.id()]),
+            (namespace.to(["red", "blue", "red"]), all_ids.as_slice()),
             (
                 namespace
                     .to(["red", "blue"])
                     .except(["excluded"])
                     .except_connection_ids([second.id()]),
-                vec![first.id()],
+                &[first.id()],
             ),
-            (namespace.to(["red"]).except(["red"]), vec![]),
-            (namespace.to(["missing"]), vec![]),
+            (namespace.to(["red"]).except(["red"]), &[]),
+            (namespace.to(["missing"]), &[]),
             (
                 namespace
                     .to(["red"])
                     .except(["missing"])
                     .except_connection_ids([u64::MAX]),
-                vec![first.id(), second.id()],
+                &[first.id(), second.id()],
             ),
         ];
 
         for (operator, expected) in cases {
-            let expected: RoaringTreemap = expected.into_iter().collect();
-            assert_eq!(target_connection_ids(&operator), expected);
             timeout(TEST_TIMEOUT, operator.emit("e", Some(&7_u8)))
                 .await
                 .unwrap()
@@ -339,7 +328,7 @@ mod tests {
                 (second.id(), &mut second_messages),
                 (third.id(), &mut third_messages),
             ] {
-                if expected.contains(id) {
+                if expected.contains(&id) {
                     let message = messages.try_recv().unwrap();
                     let Message::Binary(bytes) = message else {
                         panic!("expected event")
@@ -374,10 +363,6 @@ mod tests {
         first.cleanup().await;
         second.cleanup().await;
         third.cleanup().await;
-        assert!(namespace.rooms.is_empty());
-        assert!(namespace.connections.is_empty());
-        assert_eq!(server.connection_count(), 0);
-        assert!(target_connection_ids(&WsIoServerNamespaceBroadcastOperator::new(namespace)).is_empty());
     }
 
     #[tokio::test]

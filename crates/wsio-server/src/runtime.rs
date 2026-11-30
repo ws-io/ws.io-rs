@@ -149,6 +149,7 @@ impl WsIoServerRuntime {
 
     #[inline]
     pub(crate) fn insert_namespace(&self, namespace: Arc<WsIoServerNamespace>) -> WsIoResult<()> {
+        let path = namespace.path().to_owned();
         let mut namespaces = self.namespaces.write();
         // Checked under the write lock: shutdown stops running before snapshotting the map, so a
         // registration either lands in that snapshot or sees the stopped state.
@@ -159,7 +160,7 @@ impl WsIoServerRuntime {
             ));
         }
 
-        match namespaces.entry(namespace.path().to_owned()) {
+        match namespaces.entry(path) {
             Entry::Occupied(entry) => {
                 #[cfg(feature = "tracing")]
                 tracing::debug!(namespace = entry.key(), "refusing duplicate namespace registration");
@@ -183,8 +184,7 @@ impl WsIoServerRuntime {
     }
 
     pub(crate) async fn remove_namespace(&self, path: &str) {
-        // Removing and tracking under one lock keeps the namespace visible to server shutdown, either
-        // in its snapshot or in the tracker. The spawned task also finishes if this caller is dropped.
+        // Hold one lock so server shutdown sees the namespace in its snapshot or in the tracker.
         let shutdown_task = resolve_path(path).ok().and_then(|path| {
             let mut namespaces = self.namespaces.write();
             namespaces.remove(&path).map(|namespace| {

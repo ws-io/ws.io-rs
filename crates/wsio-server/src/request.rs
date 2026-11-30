@@ -1,7 +1,7 @@
 use std::mem;
 
 use http::{
-    HeaderName,
+    HeaderMap,
     HeaderValue,
     Method,
     Request,
@@ -15,13 +15,12 @@ use tokio_tungstenite::tungstenite::handshake::server::create_response_with_body
 
 use crate::runtime::WsIoServerRuntime;
 
-#[inline]
-fn check_header_token<ReqBody>(request: &Request<ReqBody>, name: HeaderName, expected_token: &str) -> bool {
-    request.headers().get_all(name).iter().any(|value| {
+fn has_connection_upgrade_token(headers: &HeaderMap) -> bool {
+    headers.get_all(CONNECTION).iter().any(|value| {
         value.to_str().is_ok_and(|value| {
             value
                 .split(',')
-                .any(|token| token.trim().eq_ignore_ascii_case(expected_token))
+                .any(|token| token.trim().eq_ignore_ascii_case("upgrade"))
         })
     })
 }
@@ -54,9 +53,8 @@ pub(super) fn dispatch_request<ReqBody, ResBody: Default>(
         return respond(StatusCode::BAD_REQUEST);
     }
 
-    // Tungstenite reads one Connection value, while HTTP permits the token
-    // across repeated fields. Validate all values before normalizing them.
-    if !check_header_token(request, CONNECTION, "upgrade") {
+    // Tungstenite reads only the first Connection value, but the token may be in another field.
+    if !has_connection_upgrade_token(request.headers()) {
         #[cfg(feature = "tracing")]
         tracing::trace!(
             path = request.uri().path(),
@@ -66,7 +64,7 @@ pub(super) fn dispatch_request<ReqBody, ResBody: Default>(
         return respond(StatusCode::BAD_REQUEST);
     }
 
-    // Replace only the first value that Tungstenite reads and restore it for the connection's metadata.
+    // Tungstenite sees only the replaced first value; restore it for callbacks that inspect the headers.
     let original_connection = mem::replace(
         request
             .headers_mut()
@@ -180,37 +178,29 @@ mod tests {
 
     #[test]
     fn connection_tokens_match_whole_values_across_repeated_fields() {
-        for (values, expected) in [
-            (&[][..], false),
-            (&["Upgrade"][..], true),
-            (&["keep-alive", "close, \tUpGrAdE\t"][..], true),
-            (&["UpGrAdE", "keep-alive"][..], true),
-            (&["keep-alive, \tUPGRADE\t, close"][..], true),
-            (&["keep-alive"][..], false),
-            (&["x-upgrade, upgrade-extra"][..], false),
-            (&["up grade"][..], false),
-            (&[" ,\t, "][..], false),
-        ] {
-            let mut request = Request::new(());
+        let cases: &[(&[&[u8]], bool)] = &[
+            (&[], false),
+            (&[b"Upgrade"], true),
+            (&[b"keep-alive", b"close, \tUpGrAdE\t"], true),
+            (&[b"UpGrAdE", b"keep-alive"], true),
+            (&[b"keep-alive, \tUPGRADE\t, close"], true),
+            (&[b""], false),
+            (&[b"keep-alive"], false),
+            (&[b"x-upgrade, upgrade-extra"], false),
+            (&[b"up grade"], false),
+            (&[b" ,\t, "], false),
+            (&[b"\xff"], false),
+            (&[b"\xff", b"Upgrade"], true),
+        ];
+
+        for &(values, expected) in cases {
+            let mut headers = HeaderMap::new();
             for value in values {
-                request
-                    .headers_mut()
-                    .append(CONNECTION, HeaderValue::from_str(value).unwrap());
+                headers.append(CONNECTION, HeaderValue::from_bytes(value).unwrap());
             }
 
-            assert_eq!(
-                check_header_token(&request, CONNECTION, "upgrade"),
-                expected,
-                "{values:?}"
-            );
+            assert_eq!(has_connection_upgrade_token(&headers), expected, "{values:?}");
         }
-
-        let mut request = Request::new(());
-        request
-            .headers_mut()
-            .insert(CONNECTION, HeaderValue::from_bytes(b"\xff").unwrap());
-
-        assert!(!check_header_token(&request, CONNECTION, "upgrade"));
     }
 
     #[test]

@@ -3,10 +3,8 @@ use crate::error::{
     WsIoResult,
 };
 
-/// Resolves a namespace or HTTP request path to one leading `/` without repeated or trailing `/`.
-///
-/// Empty and slash-only paths become `/`. Only ASCII letters, digits, `-`, `_`, `.`, and `/`
-/// are allowed, without `.` or `..` segments. Percent-encodings are rejected, not decoded.
+/// Normalizes namespace names and HTTP request paths using the same rules. Percent-encoded paths
+/// are rejected.
 ///
 /// # Errors
 ///

@@ -5,8 +5,6 @@ use crate::error::{
     WsIoResult,
 };
 
-/// Checks that a name can be used for a ws.io event.
-///
 /// # Errors
 ///
 /// Returns [`WsIoError::EmptyEventName`] if `event` is empty.

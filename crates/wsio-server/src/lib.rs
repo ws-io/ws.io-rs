@@ -51,11 +51,12 @@ impl WsIoServer {
         self.0.disconnect_all().await;
     }
 
-    /// Broadcasts to every registered namespace with
-    /// [`WsIoServerNamespaceBroadcastOperator::emit`](crate::namespace::operators::broadcast::WsIoServerNamespaceBroadcastOperator::emit).
+    /// Runs [`emit`](crate::namespace::operators::broadcast::WsIoServerNamespaceBroadcastOperator::emit)
+    /// in each namespace. An error from one namespace leaves other sends in effect.
     ///
-    /// The event name must be nonempty, even when no namespaces are registered.
-    /// An error from one namespace does not roll back sends accepted by other namespaces.
+    /// # Errors
+    ///
+    /// Rejects a stopped server or an empty event name, including when no namespaces are registered.
     pub async fn emit<D: Serialize>(&self, event: impl AsRef<str>, data: Option<&D>) -> WsIoResult<()> {
         self.0.emit(event.as_ref(), data).await
     }
@@ -74,8 +75,6 @@ impl WsIoServer {
         self.0.namespace_count()
     }
 
-    /// Creates a namespace builder. The path is normalized and validated by
-    /// [`resolve_path`](crate::core::utils::path::resolve_path) when registering.
     #[inline]
     pub fn new_namespace_builder(&self, path: impl AsRef<str>) -> WsIoServerNamespaceBuilder {
         WsIoServerNamespaceBuilder::new(path.as_ref(), Arc::clone(&self.0))
@@ -87,7 +86,7 @@ impl WsIoServer {
         self.0.remove_namespace(path.as_ref()).await;
     }
 
-    /// Sums the room's connection count across namespaces; not an atomic snapshot.
+    /// Counts room memberships across namespaces without taking an atomic snapshot.
     #[inline]
     pub fn room_connection_count(&self, room_name: impl AsRef<str>) -> u64 {
         self.0.room_connection_count(room_name.as_ref())

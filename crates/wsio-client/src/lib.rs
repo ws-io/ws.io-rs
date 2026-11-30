@@ -25,25 +25,25 @@ use self::{
     session::WsIoClientSession,
 };
 
-/// Dropping every handle does not stop the runtime; call [`Self::disconnect`].
+/// A running client outlives its handles. Use [`Self::disconnect`] to stop it explicitly.
 #[derive(Debug, Clone)]
 pub struct WsIoClient(Arc<WsIoClientRuntime>);
 
 impl WsIoClient {
-    /// The path in `url` selects the namespace; the WebSocket request path defaults
-    /// to `/ws.io`. An existing `namespace` query parameter is replaced.
+    /// The path in `url` selects the namespace and replaces any `namespace` query parameter.
+    /// The WebSocket request path defaults to `/ws.io`.
     ///
     /// # Errors
     ///
-    /// Returns an error if `url` cannot be parsed, its scheme is not `ws` or `wss`,
-    /// its scheme is `wss` without an enabled TLS feature, or its namespace path is invalid.
+    /// Returns an error for a malformed URL, an unsupported scheme, or an invalid namespace path.
+    /// `wss` requires a TLS feature.
     pub fn builder(url: impl AsRef<str>) -> WsIoResult<WsIoClientBuilder> {
         WsIoClientBuilder::new(url.as_ref())
     }
 
-    /// [`Self::connect`] on a stopped client starts a new token, which [`Self::disconnect`]
-    /// cancels; a token taken before the first `connect` is never cancelled. The returned token is a
-    /// child, so cancelling it does not stop the client.
+    /// Each [`Self::connect`] that starts a run creates a token cancelled when that run stops.
+    /// Tokens obtained before the first run can only be cancelled by their holders.
+    /// Cancelling the returned child token leaves the client running.
     pub fn cancel_token(&self) -> CancellationToken {
         self.0.cancel_token().child_token()
     }
@@ -54,18 +54,21 @@ impl WsIoClient {
         self.0.connect().await;
     }
 
-    /// Stops the current run and waits for its cleanup. Overlapping disconnects for that run
-    /// share the same cleanup, including a disconnect requested by the server.
+    /// Concurrent disconnects for the same run await one cleanup, including when the server
+    /// requested the disconnect. Cleanup continues even if every caller drops its future.
     pub async fn disconnect(&self) {
         self.0.disconnect().await;
     }
 
-    /// Encodes and queues an event; success is not a delivery acknowledgement.
+    /// Success means the event was queued for delivery.
     ///
-    /// The event name must be nonempty. The transformed packet must fit
-    /// [`WsIoClientBuilder::max_outgoing_message_size`].
-    /// Queued events survive automatic reconnects; disconnecting discards them and cancels
+    /// Queued events survive automatic reconnects. Disconnecting discards them and cancels
     /// pending encoding and queue waits.
+    ///
+    /// # Errors
+    ///
+    /// The client must be running and `event` must be nonempty. The transformed packet must fit
+    /// [`WsIoClientBuilder::max_outgoing_message_size`].
     pub async fn emit<D: Serialize>(&self, event: impl AsRef<str>, data: Option<&D>) -> WsIoResult<()> {
         self.0.emit(event.as_ref(), data).await
     }
@@ -84,8 +87,6 @@ impl WsIoClient {
         self.0.event_registry.off_by_handler_id(event.as_ref(), handler_id);
     }
 
-    /// Registers an event handler and returns its ID.
-    ///
     /// # Panics
     ///
     /// Panics if `event` is empty or already has a handler with a different payload type.
@@ -99,8 +100,8 @@ impl WsIoClient {
         self.0.event_registry.on(event.as_ref(), handler)
     }
 
-    /// Dropped once [`Self::disconnect`] cancels the current [`Self::cancel_token`]; cancelling a
-    /// token returned by that method does not drop it.
+    /// Cancelling the run drops unfinished tasks. Tasks spawned before the first [`Self::connect`]
+    /// use a token that [`Self::disconnect`] never cancels.
     #[inline]
     pub fn spawn_task<F: Future<Output = anyhow::Result<()>> + Send + 'static>(&self, future: F) {
         self.0.spawn_task(future);

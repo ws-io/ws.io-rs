@@ -6,7 +6,6 @@ use erased_serde::{
 
 use super::super::WsIoPacket;
 
-/// A custom serialization format for ws.io packets and packet payloads.
 pub trait WsIoPacketCustomCodec: Send + Sync + 'static {
     fn decode(&self, bytes: &[u8]) -> anyhow::Result<WsIoPacket>;
 

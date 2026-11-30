@@ -6,7 +6,7 @@
 [![codecov][codecov-src]][codecov-href]
 [![License][license-src]][license-href]
 
-Reserved for future ws.io adapter integrations; currently exposes no API.
+Reserved for ws.io adapter integrations.
 
 - [✨ Release Notes](./CHANGELOG.md)
 

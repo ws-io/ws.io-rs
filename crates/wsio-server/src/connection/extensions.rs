@@ -57,7 +57,6 @@ mod tests {
 
     use super::*;
 
-    /// Records whether the extensions lock was free when this value was dropped.
     struct LockProbe {
         extensions: Arc<ConnectionExtensions>,
         unlocked_on_drop: Arc<std::sync::Mutex<Vec<bool>>>,

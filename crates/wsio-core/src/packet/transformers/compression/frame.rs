@@ -114,7 +114,7 @@ mod tests {
     }
 
     #[test]
-    fn invalid_headers_and_oversized_input_are_rejected() {
+    fn invalid_headers_are_rejected() {
         for length in 0..5 {
             assert!(WsIoPacketCompressionFrameHeader::decode(&[0x22; 5][..length]).is_err());
         }
@@ -122,9 +122,20 @@ mod tests {
         for descriptor in [0x02, 0x42, 0xe2, 0x20, 0x26, 0x3e] {
             assert!(WsIoPacketCompressionFrameHeader::decode(&[descriptor, 0, 0, 0, 0]).is_err());
         }
+    }
 
-        assert!(
-            WsIoPacketCompressionFrameHeader::new(WsIoPacketCompressionAlgorithm::Zstd, u32::MAX as usize + 1).is_err()
-        );
+    #[test]
+    fn original_length_must_fit_the_wire_field() {
+        let limit = u32::MAX as usize;
+        let algorithm = WsIoPacketCompressionAlgorithm::Zstd;
+        let header = WsIoPacketCompressionFrameHeader::new(algorithm, limit).unwrap();
+        assert_eq!(header.allocate(0), [0x22, 0xff, 0xff, 0xff, 0xff]);
+
+        let size = limit + 1;
+        assert!(matches!(
+            WsIoPacketCompressionFrameHeader::new(algorithm, size),
+            Err(WsIoError::MessageTooLarge { limit: actual_limit, size: actual_size, .. })
+                if actual_limit == limit && actual_size == size
+        ));
     }
 }

@@ -20,10 +20,6 @@ use crate::{
     },
 };
 
-/// Configures and builds a [`WsIoServer`].
-///
-/// Namespace builders start from these settings and can override all of them except
-/// [`Self::request_path`].
 #[derive(Debug)]
 #[must_use]
 pub struct WsIoServerBuilder {
@@ -42,21 +38,16 @@ impl WsIoServerBuilder {
 
     builder_settings_setters!();
 
-    /// Builds a [`WsIoServer`] from this builder's configuration.
-    ///
     /// # Errors
     ///
-    /// Fails if [`validate_transport_config`](crate::core::transport::validate_transport_config)
-    /// rejects the channel capacity, outgoing limit, pending event budget, or WebSocket configuration.
+    /// Rejects settings that fail [`validate_transport_config`](crate::core::transport::validate_transport_config).
     pub fn build(self) -> WsIoResult<WsIoServer> {
         self.config.settings.validate()?;
 
         Ok(WsIoServer(WsIoServerRuntime::new(self.config)))
     }
 
-    /// Sets the HTTP request path handled by the adapters, normalized and validated with [`resolve_path`].
-    ///
-    /// Other paths go to the inner service. Clients select a namespace with the `namespace` query parameter.
+    /// Normalizes the configured path with [`resolve_path`]. Adapters match incoming URI paths exactly.
     pub fn request_path(mut self, request_path: impl AsRef<str>) -> WsIoResult<Self> {
         self.config.request_path = resolve_path(request_path.as_ref())?;
         Ok(self)

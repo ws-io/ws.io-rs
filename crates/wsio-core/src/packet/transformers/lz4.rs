@@ -12,19 +12,12 @@ use super::compression::frame::{
 #[must_use]
 #[non_exhaustive]
 pub struct WsIoPacketLz4TransformerConfig {
-    /// The minimum work size for running compression or decompression on Tokio's
-    /// blocking pool instead of inline.
-    ///
-    /// Encoding measures the input size; decoding the larger of the compressed payload (excluding
-    /// the frame header) and original sizes. Work always runs inline without an active Tokio runtime.
+    /// See [`WsIoPacketTransformer`](super::WsIoPacketTransformer) for how work size is measured.
     pub blocking_threshold: usize,
 
-    /// The minimum packet size for attempting compression.
     pub compression_threshold: usize,
 
-    /// Maximum uncompressed packet size accepted during encoding and decoding.
-    ///
-    /// The frame also limits input to `u32::MAX` bytes.
+    /// Also limits encoding input, which the frame caps at `u32::MAX` bytes.
     pub max_decompressed_size: usize,
 }
 

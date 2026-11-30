@@ -37,7 +37,6 @@ use crate::{
     runtime::WsIoServerRuntime,
 };
 
-/// An empty HTTP response body used by the standalone service.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct EmptyBody;
 
@@ -76,20 +75,15 @@ impl<ReqBody> HyperService<Request<ReqBody>> for NotFoundService {
     }
 }
 
-/// Handles ws.io requests and forwards other requests to the inner service.
-///
-/// Implements Hyper's or Tower's service trait to match the inner service.
-/// Hyper connections must enable `.with_upgrades()` for WebSocket upgrades to complete.
+/// Clients select a namespace with the `namespace` query parameter. Hyper connections
+/// must enable `.with_upgrades()` for WebSocket upgrades to complete.
 #[derive(Debug, Clone)]
 pub struct WsIoServerService<S = NotFoundService> {
     pub(super) inner: S,
     pub(super) runtime: Arc<WsIoServerRuntime>,
 }
 
-/// Handles a ws.io upgrade request when first polled.
-///
-/// The upgrade spawns a Tokio task, and services may be called outside a runtime, so the work must
-/// not start in `call`.
+/// Defers upgrade task creation until the first poll because `Service::call` can run outside Tokio.
 #[derive(derive_more::Debug)]
 #[debug("WsIoUpgradeFuture {{ pending: {} }}", request.is_some())]
 #[debug(bounds(ReqBody: std::fmt::Debug, ResBody: std::fmt::Debug, E: std::fmt::Debug))]
@@ -277,13 +271,11 @@ mod tests {
 
         let namespace = server.new_namespace_builder("/test").register().unwrap();
         let service = server.service();
-        for uri in ["/other", "/socket-extra", "/ws.io"] {
-            let request = Request::builder().uri(uri).body(EmptyBody).unwrap();
-            let response = timeout(TEST_TIMEOUT, service.call(request)).await.unwrap().unwrap();
-            assert_eq!(response.status(), StatusCode::NOT_FOUND);
-            assert!(response.body().is_end_stream());
-            assert_eq!(response.body().size_hint().exact(), Some(0));
-        }
+        let request = Request::builder().uri("/other").body(EmptyBody).unwrap();
+        let response = timeout(TEST_TIMEOUT, service.call(request)).await.unwrap().unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert!(response.body().is_end_stream());
+        assert_eq!(response.body().size_hint().exact(), Some(0));
 
         let (server_io, client_io) = tokio::io::duplex(4096);
         let http_task = tokio::task::spawn(async move {

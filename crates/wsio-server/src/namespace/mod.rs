@@ -465,8 +465,6 @@ impl WsIoServerNamespace {
         self.rooms.get(room_name.as_ref()).map_or(0, |room| room.len())
     }
 
-    /// Returns the server if its runtime is still alive.
-    ///
     /// Holding a namespace does not keep the server runtime alive.
     pub fn server(&self) -> Option<WsIoServer> {
         self.runtime.upgrade().map(WsIoServer)
@@ -492,12 +490,14 @@ impl WsIoServerNamespace {
 mod tests {
     use std::{
         future::pending,
+        pin::pin,
         time::Duration,
     };
 
     use anyhow::bail;
     use async_trait::async_trait;
     use bytes::Bytes;
+    use futures_util::poll;
     use http::StatusCode;
     use hyper::server::conn::http1;
     use tokio_tungstenite::client_async;
@@ -518,7 +518,6 @@ mod tests {
         },
     };
 
-    /// Reports a receiver that closes when the pending Init encoding future is dropped.
     struct StalledInitTransformer {
         started_tx: tokio::sync::mpsc::UnboundedSender<tokio::sync::mpsc::UnboundedReceiver<()>>,
     }
@@ -596,7 +595,6 @@ mod tests {
         first.leave(["solo"]);
         assert!(!first_namespace.rooms.contains_key("solo"));
 
-        // Joins after close must not survive cleanup.
         first.join(["shared", "solo"]);
         first.close();
         first.join(["late"]);
@@ -614,7 +612,6 @@ mod tests {
         assert_eq!(server.connection_count(), 0);
     }
 
-    /// Serves one HTTP connection for `server` and upgrades a client on `/test` through it.
     async fn connect_client(
         server: &WsIoServer,
     ) -> (
@@ -645,7 +642,10 @@ mod tests {
 
     #[tokio::test]
     async fn server_shutdown_waits_for_removed_namespaces_and_rejects_later_registrations() {
-        let server = WsIoServer::builder().build().unwrap();
+        let server = WsIoServer::builder()
+            .on_close_handler_timeout(Duration::from_secs(60))
+            .build()
+            .unwrap();
         let connected = CancellationToken::new();
         let release_close = CancellationToken::new();
         let (on_connected, on_release) = (connected.clone(), release_close.clone());
@@ -667,25 +667,33 @@ mod tests {
             .register()
             .unwrap();
 
-        let (mut client, _http_task) = connect_client(&server).await;
+        let (mut client, http_task) = connect_client(&server).await;
         // Reading lets the server's close handshake finish instead of waiting for the disconnect timeout.
         let drain = tokio::task::spawn(async move { while let Some(Ok(_)) = client.next().await {} });
         timeout(TEST_TIMEOUT, connected.cancelled()).await.unwrap();
-        let removing = server.clone();
-        let removal = tokio::task::spawn(async move { removing.remove_namespace("/test").await });
-        while server.namespace_count() != 0 {
-            tokio::task::yield_now().await;
+        {
+            let mut removal = pin!(server.remove_namespace("/test"));
+            assert!(poll!(&mut removal).is_pending());
         }
 
-        let stopping = server.clone();
-        let mut shutdown = tokio::task::spawn(async move { stopping.shutdown().await });
-        assert!(timeout(Duration::from_millis(50), &mut shutdown).await.is_err());
+        assert_eq!(server.namespace_count(), 0);
+        let mut shutdown = pin!(server.shutdown());
+        assert!(poll!(&mut shutdown).is_pending());
+        timeout(TEST_TIMEOUT, async {
+            while server.0.is_running() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+
+        assert!(poll!(&mut shutdown).is_pending());
         assert!(server.new_namespace_builder("/late").register().is_err());
 
         release_close.cancel();
-        timeout(TEST_TIMEOUT, shutdown).await.unwrap().unwrap();
-        timeout(TEST_TIMEOUT, removal).await.unwrap().unwrap();
+        timeout(TEST_TIMEOUT, shutdown).await.unwrap();
         timeout(TEST_TIMEOUT, drain).await.unwrap().unwrap();
+        timeout(TEST_TIMEOUT, http_task).await.unwrap().unwrap();
     }
 
     #[tokio::test]

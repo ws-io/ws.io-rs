@@ -27,7 +27,6 @@ pub(crate) async fn park_until_dropped(
     pending().await
 }
 
-/// Completes the server handshake through the namespace codec and transformer.
 pub(crate) async fn ready_connection(
     namespace: &Arc<WsIoServerNamespace>,
 ) -> (Arc<WsIoServerConnection>, tokio::sync::mpsc::Receiver<Message>) {

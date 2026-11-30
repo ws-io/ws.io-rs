@@ -16,10 +16,10 @@ use crate::error::{
     WsIoResult,
 };
 
-/// Wire discriminants shared with every ws.io client, including the TypeScript one.
+/// Every ws.io client, including the TypeScript one, shares these discriminants.
 ///
-/// The handshake carries no protocol version: an unknown discriminant fails packet decoding and
-/// closes the connection, so a new packet type needs both peers upgraded first.
+/// The handshake carries no protocol version. An unknown discriminant fails packet decoding and
+/// closes the connection, so a new packet type requires upgrading both peers before use.
 #[repr(u8)]
 #[derive(Debug, Clone, Serialize_repr, Deserialize_repr)]
 #[non_exhaustive]
@@ -33,7 +33,7 @@ pub enum WsIoPacketType {
 #[derive(Deserialize)]
 struct InnerPacket(WsIoPacketType, Option<String>, Option<Bytes>);
 
-/// Only deserializers that hand out borrowed bytes (slice-based ones) can produce this.
+// Only slice-based deserializers can lend borrowed bytes, so reader-based CBOR decodes `InnerPacket`.
 #[derive(Deserialize)]
 struct BorrowedInnerPacket<'a>(WsIoPacketType, Option<String>, #[serde(borrow)] Option<&'a [u8]>);
 
@@ -92,12 +92,9 @@ impl WsIoPacket {
         }
     }
 
-    /// Creates an outgoing event, encoding its optional payload with the selected codec.
-    ///
     /// # Errors
     ///
-    /// Returns [`WsIoError::EmptyEventName`] before encoding if the name is empty,
-    /// or the codec error if payload serialization fails.
+    /// Returns [`WsIoError::EmptyEventName`] before encoding if the name is empty.
     pub fn from_event_data<D: Serialize>(
         event: &str,
         data: Option<&D>,

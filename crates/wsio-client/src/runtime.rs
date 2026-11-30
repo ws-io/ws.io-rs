@@ -73,8 +73,6 @@ pub(crate) struct WsIoClientRun {
 }
 
 impl WsIoClientRun {
-    /// Starts this run's disconnect at most once, in a task that finishes even if every caller is
-    /// dropped; the returned token is cancelled when that cleanup ends.
     pub(crate) fn request_disconnect(self: &Arc<Self>, runtime: &Arc<WsIoClientRuntime>) -> &CancellationToken {
         self.disconnect_completion.get_or_init(|| {
             let completed = CancellationToken::new();
@@ -144,7 +142,6 @@ impl WsIoClientRuntime {
         let run = Arc::new(WsIoClientRun::default());
         self.current_run.store(Arc::clone(&run));
 
-        // Each explicit connect owns a queue; automatic reconnects reuse it.
         let (tx, rx) = tokio::sync::mpsc::channel(self.config.channel_capacity);
         let send_event_message = tokio::task::spawn(Arc::clone(self).forward_events(rx));
         self.send_event_message_tx.store(Some(Arc::new(tx)));
@@ -161,11 +158,12 @@ impl WsIoClientRuntime {
             #[cfg(feature = "tracing")]
             tracing::trace!("dequeued client event message for delivery");
             loop {
-                // Register before checking readiness so a concurrent notify_waiters is retained.
+                // Create this before checking readiness so it observes concurrent notify_waiters calls.
                 let notified = self.session_ready.notified();
                 if let Some(session) = self.session.load_full()
-                    && session.emit_event_message(&message).await
+                    && let Some(permit) = session.reserve_event_slot().await
                 {
+                    permit.send(message);
                     break;
                 }
 
@@ -244,7 +242,6 @@ impl WsIoClientRuntime {
         tracing::info!("client runtime stopped");
     }
 
-    /// Returns whether the session became ready.
     async fn run_connection(self: &Arc<Self>, run: &Arc<WsIoClientRun>) -> WsIoResult<bool> {
         let cancel_token = &run.cancel_token;
 
@@ -330,8 +327,7 @@ impl WsIoClientRuntime {
                 let packet_handling_failed = match message {
                     Ok(Message::Binary(bytes)) => session_clone.handle_incoming_packet(bytes).await.is_err(),
                     Ok(Message::Text(_)) => true,
-                    // Keep reading: the next read flushes tungstenite's Close reply, and the stream
-                    // ends once the handshake completes.
+                    // The next read flushes tungstenite's Close reply.
                     Ok(Message::Close(_)) => {
                         #[cfg(feature = "tracing")]
                         tracing::debug!("WebSocket read task received close frame");
@@ -359,8 +355,6 @@ impl WsIoClientRuntime {
             session.cancel_token(),
         ));
 
-        // Session cancellation ends this transport without stopping the reconnect loop; either
-        // transport task ending also cancels the session.
         let session_cancel_token = session.cancel_token();
         select! {
             () = cancel_token.cancelled() => {},
@@ -445,8 +439,6 @@ impl WsIoClientRuntime {
     }
 }
 
-/// `failures` is 0 after a session that became ready; see
-/// [`WsIoClientBuilder::max_reconnect_delay`](crate::builder::WsIoClientBuilder::max_reconnect_delay).
 fn reconnect_delay(base: Duration, max: Option<Duration>, failures: u32) -> Duration {
     let Some(max) = max.filter(|max| *max > base) else {
         return base;
@@ -730,6 +722,23 @@ mod tests {
         drop(listener);
         timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
         timeout(TEST_TIMEOUT, drain).await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn dropping_the_disconnect_waiter_still_stops_the_run() {
+        let client = new_client(|builder| builder);
+        timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
+        let stopping = client.cancel_token();
+
+        let mut disconnect = Box::pin(client.disconnect());
+        assert!(poll!(&mut disconnect).is_pending());
+        drop(disconnect);
+
+        timeout(TEST_TIMEOUT, stopping.cancelled()).await.unwrap();
+        assert!(client.emit::<()>("stopped", None).await.is_err());
+        timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
+        assert!(client.emit::<()>("restarted", None).await.is_ok());
+        timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
     }
 
     #[tokio::test]

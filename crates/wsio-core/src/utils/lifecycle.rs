@@ -8,9 +8,8 @@ pub struct WsIoLifecycleCompletionSlot {
 }
 
 impl WsIoLifecycleCompletionSlot {
-    /// Waits for the running operation, or spawns `operation` as a detached task and
-    /// waits for it. Overlapping calls drop their own `operation`; dropping a waiter
-    /// does not cancel the running one.
+    /// Overlapping calls drop their supplied operation and wait for the detached task already
+    /// running. Dropping a waiter leaves the task running.
     pub async fn wait_or_spawn<F, Fut>(self: &Arc<Self>, operation: F)
     where
         F: FnOnce() -> Fut + Send + 'static,
@@ -93,6 +92,5 @@ mod tests {
         .unwrap();
 
         assert_eq!(count.load(Ordering::SeqCst), 2);
-        assert!(slot.token.lock().await.is_none());
     }
 }

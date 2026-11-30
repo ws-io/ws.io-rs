@@ -30,13 +30,10 @@ use crate::{
     settings::builder_settings_setters,
 };
 
-/// Configures and registers a namespace.
+/// Inherits the server's transport settings when created.
 ///
-/// Settings start from the server's values and can be overridden for this namespace.
-///
-/// Registering a callback replaces the previous one of that kind. Callbacks may run
-/// concurrently for different connections, with no ordering across connections. A timeout or
-/// connection close drops unfinished callback work without rolling back completed side effects.
+/// Setting a callback replaces the previous one of that kind. Callbacks may run concurrently
+/// across connections. Cancellation drops pending futures and leaves completed side effects in place.
 #[derive(Debug)]
 #[must_use]
 pub struct WsIoServerNamespaceBuilder {
@@ -62,10 +59,7 @@ impl WsIoServerNamespaceBuilder {
 
     builder_settings_setters!();
 
-    /// Registers the on-connect handler, awaited within [`Self::on_connect_handler_timeout`]
-    /// after middleware and before the Ready packet is queued.
-    ///
-    /// An error or timeout aborts connection setup.
+    /// Runs before Ready is queued. An error or timeout aborts setup.
     pub fn on_connect<H, Fut>(mut self, handler: H) -> Self
     where
         H: Fn(Arc<WsIoServerConnection>) -> Fut + Send + Sync + 'static,
@@ -75,11 +69,9 @@ impl WsIoServerNamespaceBuilder {
         self
     }
 
-    /// Registers the on-ready handler, run with
+    /// The read task calls the handler after Ready is queued and the connection is published.
     /// [`TaskSpawner::spawn_task`](crate::core::traits::task::spawner::TaskSpawner::spawn_task)
-    /// after the Ready packet is queued and the connection is inserted into the namespace.
-    ///
-    /// Setup does not wait for it, and its errors do not undo setup.
+    /// polls the returned future in the background.
     pub fn on_ready<H, Fut>(mut self, handler: H) -> Self
     where
         H: Fn(Arc<WsIoServerConnection>) -> Fut + Send + Sync + 'static,
@@ -89,12 +81,12 @@ impl WsIoServerNamespaceBuilder {
         self
     }
 
-    /// Normalizes the path and registers the namespace with its server.
+    /// Normalizes the path with [`resolve_path`].
     ///
     /// # Errors
     ///
-    /// Fails if [`resolve_path`] or [`validate_transport_config`](crate::core::transport::validate_transport_config)
-    /// rejects the settings, the path is already registered, or the server has shut down.
+    /// Rejects invalid paths or [transport settings](crate::core::transport::validate_transport_config),
+    /// duplicate registrations, and registrations on a stopped server.
     pub fn register(mut self) -> WsIoResult<Arc<WsIoServerNamespace>> {
         self.config.path = resolve_path(&self.config.path)?;
         self.config.settings.validate()?;
@@ -104,10 +96,8 @@ impl WsIoServerNamespaceBuilder {
         Ok(namespace)
     }
 
-    /// Registers middleware, awaited within [`Self::middleware_execution_timeout`] after the
-    /// init-response handler and before the on-connect handler.
-    ///
-    /// An error or timeout aborts connection setup.
+    /// Runs after the init-response handler and before the on-connect handler.
+    /// An error or timeout aborts setup.
     pub fn with_middleware<H, Fut>(mut self, handler: H) -> Self
     where
         H: Fn(Arc<WsIoServerConnection>) -> Fut + Send + Sync + 'static,
@@ -117,12 +107,8 @@ impl WsIoServerNamespaceBuilder {
         self
     }
 
-    /// Registers the init-request handler, awaited within [`Self::init_request_handler_timeout`]
-    /// before the server init packet is queued.
-    ///
-    /// Data encoded with the namespace codec can reach the peer before [`Self::with_middleware`]
-    /// authorizes the connection. Authorize sensitive init data in this handler. A handler error,
-    /// unwinding panic, encoding error, or timeout aborts connection setup.
+    /// The peer may receive this payload before [`Self::with_middleware`] authorizes the connection.
+    /// A handler error, unwinding panic, encoding error, or timeout aborts setup.
     pub fn with_init_request<H, Fut, D>(mut self, handler: H) -> Self
     where
         H: Fn(Arc<WsIoServerConnection>) -> Fut + Send + Sync + 'static,
@@ -147,11 +133,7 @@ impl WsIoServerNamespaceBuilder {
         self
     }
 
-    /// Registers the handler for the client init response, awaited within
-    /// [`Self::init_response_handler_timeout`] before middleware.
-    ///
-    /// The payload is decoded as `D`, or `None` when absent. A decoding error, handler error, or
-    /// timeout aborts connection setup.
+    /// An error decoding the init response, a handler error, or a timeout aborts setup.
     pub fn with_init_response<H, Fut, D>(mut self, handler: H) -> Self
     where
         H: Fn(Arc<WsIoServerConnection>, Option<D>) -> Fut + Send + Sync + 'static,

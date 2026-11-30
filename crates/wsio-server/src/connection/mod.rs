@@ -147,7 +147,6 @@ impl FmtDebug for WsIoServerConnection {
 }
 
 impl TaskSpawner for WsIoServerConnection {
-    #[inline]
     fn cancel_token(&self) -> CancellationToken {
         self.cancel_token.clone()
     }
@@ -272,7 +271,6 @@ impl WsIoServerConnection {
             )
             .await?;
 
-            // Abort before on-connect if middleware closed the connection.
             self.ensure_state(ConnectionState::Initiating, "activate connection")?;
         }
 
@@ -361,7 +359,7 @@ impl WsIoServerConnection {
 
         self.state.store(ConnectionState::Closing);
 
-        // Revoke work immediately, including when the transport closed independently.
+        // Transport failure can reach cleanup directly without calling close().
         self.cancel_token.cancel();
 
         // Stop event dispatch before mutating namespace and room membership.
@@ -420,7 +418,7 @@ impl WsIoServerConnection {
         self.send_message(message).await
     }
 
-    /// Queues an event without waiting; a connection that is not ready reports `Closed`.
+    /// Reports `Closed` outside the Ready state, including during setup.
     pub(crate) fn try_emit_event_message(
         &self,
         message: &Message,
@@ -547,11 +545,8 @@ impl WsIoServerConnection {
         *self.event_dispatcher_task.lock() = Some(task);
     }
 
-    /// Requests transport closure without sending a ws.io protocol Disconnect.
-    ///
-    /// Unlike [`Self::disconnect`], this allows a running ws.io client to reconnect
-    /// automatically. Event dispatch and managed tasks are signaled to stop immediately.
-    /// This method does not wait for transport shutdown or connection cleanup.
+    /// Signals transport closure and cancels managed tasks immediately. A running ws.io client
+    /// can reconnect automatically because this sends no protocol Disconnect.
     pub fn close(&self) {
         let Ok(_previous) = self.state.try_update(|state| match state {
             ConnectionState::Closed | ConnectionState::Closing => None,
@@ -575,9 +570,8 @@ impl WsIoServerConnection {
         self.cancel_token.cancel();
     }
 
-    /// Attempts to queue a protocol Disconnect within `disconnect_timeout`, then requests closure.
-    ///
-    /// Packet transformation and queue backpressure share this timeout. Peer receipt is not guaranteed.
+    /// Attempts to queue a protocol Disconnect before requesting closure. Transformation and
+    /// queueing share `disconnect_timeout`.
     pub async fn disconnect(&self) {
         self.disconnect_after(
             self.send_packet(&WsIoPacket::new_disconnect()),
@@ -586,7 +580,6 @@ impl WsIoServerConnection {
         .await;
     }
 
-    /// Same as [`Self::disconnect`] with an already encoded Disconnect packet, queued before `deadline`.
     pub(crate) async fn disconnect_with_message(&self, message: Message, deadline: Option<tokio::time::Instant>) {
         self.disconnect_after(self.send_message(message), deadline).await;
     }
@@ -608,12 +601,13 @@ impl WsIoServerConnection {
         self.close();
     }
 
-    /// Encodes and queues an event, waiting for queue space; success does not mean the peer received it.
+    /// Waits for queue space. A successful return confirms queueing.
     ///
     /// # Errors
     ///
-    /// Fails if the event name is empty, encoding fails, the connection is not ready,
-    /// or the transformed packet exceeds `max_outgoing_message_size`.
+    /// Requires a ready connection and an open send queue, and propagates
+    /// [packet creation](crate::core::packet::WsIoPacket::from_event_data) and
+    /// [transport encoding](crate::core::transport::encode_packet_to_message) errors.
     pub async fn emit<D: Serialize>(&self, event: impl AsRef<str>, data: Option<&D>) -> WsIoResult<()> {
         let message = self.namespace.encode_event_message(event.as_ref(), data).await?;
         self.emit_event_message(message).await
@@ -698,8 +692,6 @@ impl WsIoServerConnection {
         self.event_registry.off_by_handler_id(event.as_ref(), handler_id);
     }
 
-    /// Registers an event handler and returns its ID.
-    ///
     /// # Panics
     ///
     /// Panics if `event` is empty or already has a handler with a different payload type.
@@ -713,12 +705,10 @@ impl WsIoServerConnection {
         self.event_registry.on(event.as_ref(), handler)
     }
 
-    /// Registers a close handler. Cleanup continues if the handler unwinds or times out.
-    ///
     /// Cleanup takes the handler once and drops registrations made after that point.
-    /// Namespace and server shutdown wait for close handlers, so a handler that awaits
-    /// shutting down its own namespace or server waits for itself until the handler timeout;
-    /// use [`tokio::spawn`] for that shutdown. The connection's managed tasks are already cancelled here.
+    /// Managed tasks are already cancelled when the handler runs. Shutdown waits for this handler,
+    /// so start shutdown of the handler's own namespace or server with [`tokio::spawn`].
+    /// Cleanup continues if the handler unwinds or times out.
     pub fn on_close<H, Fut>(&self, handler: H)
     where
         H: Fn(Arc<WsIoServerConnection>) -> Fut + Send + Sync + 'static,
@@ -740,8 +730,6 @@ impl WsIoServerConnection {
         &self.request_uri
     }
 
-    /// Returns the server if its runtime is still alive.
-    ///
     /// Holding a connection does not keep the server runtime alive.
     pub fn server(&self) -> Option<WsIoServer> {
         self.namespace.server()

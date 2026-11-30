@@ -62,7 +62,6 @@ enum SessionState {
 
 type TaskSlot = parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>;
 
-/// Takes the handle out first so `abort` never runs under the lock.
 fn abort_task(slot: &TaskSlot) {
     let task = slot.lock().take();
     if let Some(task) = task {
@@ -86,7 +85,6 @@ pub struct WsIoClientSession {
 }
 
 impl TaskSpawner for WsIoClientSession {
-    #[inline]
     fn cancel_token(&self) -> CancellationToken {
         self.cancel_token.clone()
     }
@@ -233,12 +231,12 @@ impl WsIoClientSession {
         Ok(())
     }
 
-    /// Runs after a successful transition into `Closing`, so it executes at most once per session.
+    // Callers run this only after winning the transition into `Closing`, so it runs at most once.
     fn on_closing(&self, _previous: SessionState) {
         #[cfg(feature = "tracing")]
         tracing::debug!(state = ?_previous, "closing client session");
 
-        // Revokes event dispatch and managed tasks; the write task then flushes the queue and sends Close.
+        // The writer uses cancellation to begin draining its queue before it sends Close.
         self.cancel_token.cancel();
     }
 
@@ -255,7 +253,7 @@ impl WsIoClientSession {
 
         self.state.store(SessionState::Closing);
 
-        // Revoke work immediately, including when the transport closed independently.
+        // Transport failure can reach cleanup directly without calling close().
         self.cancel_token.cancel();
 
         let event_dispatcher_task = self.event_dispatcher_task.lock().take();
@@ -308,8 +306,12 @@ impl WsIoClientSession {
         self.on_closing(_previous);
     }
 
-    pub(super) async fn emit_event_message(&self, message: &Message) -> bool {
-        self.is_ready() && self.message_tx.send(message.clone()).await.is_ok()
+    pub(super) async fn reserve_event_slot(&self) -> Option<tokio::sync::mpsc::Permit<'_, Message>> {
+        if self.is_ready() {
+            self.message_tx.reserve().await.ok()
+        } else {
+            None
+        }
     }
 
     pub(super) async fn handle_incoming_packet(self: &Arc<Self>, encoded_packet: Bytes) -> WsIoResult<()> {
@@ -420,8 +422,8 @@ impl WsIoClientSession {
         WsIoClient(Arc::clone(&self.runtime))
     }
 
-    /// Whether this session ever became ready; its state does not keep that after closing.
     pub(super) fn reached_ready(&self) -> bool {
+        // The runtime reads this after joining the read task that sets it.
         self.reached_ready.load(Ordering::Relaxed)
     }
 
@@ -540,6 +542,8 @@ mod tests {
         incoming(&session, WsIoPacket::new_init(None)).await.unwrap();
         assert_eq!(session.state.get(), SessionState::AwaitingReady);
         messages.try_recv().unwrap();
+        incoming(&session, WsIoPacket::new_event("early", None)).await.unwrap();
+        assert!(events.try_recv().is_err());
         assert!(incoming(&session, WsIoPacket::new_init(None)).await.is_err());
         incoming(&session, WsIoPacket::new_ready()).await.unwrap();
         assert!(session.is_ready());
@@ -550,7 +554,7 @@ mod tests {
 
         assert_eq!(events.try_recv().unwrap().0.key.as_deref(), Some("accepted"));
         session.close();
-        assert!(!session.emit_event_message(&Message::Binary(Bytes::new())).await);
+        assert!(session.reserve_event_slot().await.is_none());
 
         assert!(incoming(&session, WsIoPacket::new_init(None)).await.is_err());
         assert!(incoming(&session, WsIoPacket::new_ready()).await.is_err());
@@ -678,7 +682,6 @@ mod tests {
         let mut blocked = Box::pin(incoming(&session, WsIoPacket::new_event("blocked", None)));
         assert!(poll!(&mut blocked).is_pending());
         session.close();
-        // Closing again must be a no-op.
         session.close();
         timeout(TEST_TIMEOUT, blocked).await.unwrap().unwrap();
         assert!(session.cancel_token.is_cancelled());
@@ -765,7 +768,6 @@ mod tests {
         incoming(&session, WsIoPacket::new_event("e", None)).await.unwrap();
         timeout(TEST_TIMEOUT, started_rx.recv()).await.unwrap().unwrap();
         session.runtime.event_registry.off_by_handler_id("e", id);
-        // Transport failure can enter cleanup without close() running first.
         assert!(!session.cancel_token.is_cancelled());
         timeout(TEST_TIMEOUT, session.cleanup()).await.unwrap();
         assert!(session.cancel_token.is_cancelled());

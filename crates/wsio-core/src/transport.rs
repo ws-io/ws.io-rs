@@ -34,41 +34,33 @@ use crate::{
     },
 };
 
-/// Bounds how long a flush can be deferred while more messages are already queued.
+// Caps the number of queued messages that can defer a flush under sustained load.
 const WRITE_BATCH_SIZE: usize = 64;
 
 const DEFAULT_BUFFER_SIZE: usize = 8 * 1024;
+const DEFAULT_MAX_INCOMING_MESSAGE_SIZE: usize = 16 * 1024 * 1024;
 
-/// Default message capacity of each internal channel.
 pub const DEFAULT_CHANNEL_CAPACITY: usize = 2048;
 
-/// Default maximum outgoing Binary payload size after packet transformation, excluding frame headers.
+/// Counts transformed payload bytes, before adding WebSocket frame headers.
 pub const DEFAULT_MAX_OUTGOING_MESSAGE_SIZE: usize = 2 * 1024 * 1024;
 
-/// Default per-connection byte budget of [`PendingEventBudget`].
-///
-/// Four default-sized maximum messages (16 MiB each), so a burst of large events still pipelines
-/// while a slow handler stops further reads.
-pub const DEFAULT_MAX_PENDING_EVENT_BYTES: usize = 64 * 1024 * 1024;
+/// Allows a burst of maximum-sized incoming messages to pipeline behind a slow handler.
+pub const DEFAULT_MAX_PENDING_EVENT_BYTES: usize = 4 * DEFAULT_MAX_INCOMING_MESSAGE_SIZE;
 
 /// Write-buffer bytes reserved beyond an outgoing payload: the maximum masked frame header (14 bytes)
 /// plus room for queued control frames.
 pub const OUTGOING_FRAME_OVERHEAD: usize = 14 + 256;
 
-/// Returns the WebSocket configuration shared by servers and clients.
-///
-/// It passes [`validate_transport_config`] with [`DEFAULT_MAX_OUTGOING_MESSAGE_SIZE`].
 pub fn default_websocket_config() -> WebSocketConfig {
     WebSocketConfig::default()
         .max_frame_size(Some(8 * 1024 * 1024))
-        .max_message_size(Some(16 * 1024 * 1024))
+        .max_message_size(Some(DEFAULT_MAX_INCOMING_MESSAGE_SIZE))
         .max_write_buffer_size(DEFAULT_BUFFER_SIZE + DEFAULT_MAX_OUTGOING_MESSAGE_SIZE + OUTGOING_FRAME_OVERHEAD)
         .read_buffer_size(DEFAULT_BUFFER_SIZE)
         .write_buffer_size(DEFAULT_BUFFER_SIZE)
 }
 
-/// Encodes and transforms a packet into a Binary message.
-///
 /// # Errors
 ///
 /// Returns [`WsIoError::MessageTooLarge`] if the transformed bytes exceed `max_outgoing_message_size`.
@@ -91,20 +83,13 @@ pub async fn encode_packet_to_message(
     Ok(Message::Binary(bytes))
 }
 
-/// Writes queued messages until `close` is cancelled, then ends the WebSocket with a Close frame.
+/// Batching preserves backpressure because the next message is dequeued only after the current
+/// `feed` completes. With `tokio-tungstenite`, `poll_ready` flushes a previously blocked write
+/// before the next `feed`, which [`validate_transport_config`] accounts for.
 ///
-/// Messages already queued are fed without flushing, up to a batch, and flushed once, which saves a
-/// write per message under load. Feeding without flushing is safe: tungstenite writes its buffer out
-/// once it exceeds `write_buffer_size`, and a blocked write makes the next `poll_ready` drain it, so
-/// each feed starts with at most `write_buffer_size` buffered bytes, which
-/// [`validate_transport_config`] leaves room for. Messages are taken one at a time, so a slow socket
-/// keeps the channel full and backpressure reaches producers as without batching.
-///
-/// On cancellation the channel stops accepting messages, everything already queued is written, and
-/// the Close frame follows, so closing never competes with producers for queue capacity. Every exit,
-/// including a failed write, closes the sink so tungstenite can still flush a pending reply to the
-/// peer's Close. `close` is cancelled when the returned future completes or is dropped, even before
-/// its first poll, so the owner always learns that the transport is ending.
+/// Cancellation closes the channel to new sends and drains it before sending the Close frame.
+/// The writer also tries to close the sink after a failed write so Tungstenite can flush any
+/// pending reply to the peer's Close. Completing or dropping the future cancels `close`, even before its first poll.
 pub fn write_websocket_messages<W>(
     mut message_rx: tokio::sync::mpsc::Receiver<Message>,
     mut writer: W,
@@ -147,7 +132,6 @@ where
             },
         };
 
-        // `take` bounds how many messages leave the channel, so nothing is dequeued past the batch.
         let batch = iter::once(first)
             .chain(iter::from_fn(|| message_rx.try_recv().ok()))
             .take(WRITE_BATCH_SIZE);
@@ -169,11 +153,8 @@ where
     writer.feed(Message::Close(None)).await
 }
 
-/// Completes the close handshake within one `shutdown_timeout`, then aborts and joins what is left.
-///
-/// The write task ends after sending Close; the read task then ends on the peer's Close reply or
-/// end of stream, and keeps driving tungstenite so its own queued replies are flushed. A peer that
-/// stops reading or never replies is bounded by the timeout.
+/// The same deadline covers sending Close and waiting for the peer's reply. Keep the read task
+/// running during shutdown so Tungstenite can flush any pending reply.
 pub async fn shutdown_websocket_stream_tasks(
     mut read_task: tokio::task::JoinHandle<()>,
     mut write_task: tokio::task::JoinHandle<()>,
@@ -207,18 +188,11 @@ pub async fn shutdown_websocket_stream_tasks(
     let _ = read_task.await;
 }
 
-/// A received event queued for dispatch with its [`PendingEventBudget`] charge.
 pub type PendingEvent = (WsIoPacket, OwnedSemaphorePermit);
 
-/// Per-connection byte budget for received events waiting in the dispatch queue.
-///
-/// Each event is charged the length of the codec input (the transformer output), held until its
-/// dispatch finishes or it is dropped; zero-copy decoding keeps that buffer alive as long as the
-/// payload slice, so the payload length alone would undercount it. This bounds the backlog, not
-/// exact memory: the decoded key and any data a custom codec expands are allocated outside the
-/// charge. An event larger than the budget is charged the whole budget, so it waits for all others
-/// and blocks later ones while queued. The read loop awaits [`Self::acquire`], so an exhausted
-/// budget stops reading the socket.
+/// Charge the codec input length because zero-copy payloads keep that buffer alive. Decoded keys
+/// and custom codec expansion are outside the budget. The read loop waits for a permit before
+/// receiving more messages, and dispatch holds that permit until the event finishes or is dropped.
 #[derive(Debug)]
 pub struct PendingEventBudget {
     max_bytes: u32,
@@ -226,7 +200,7 @@ pub struct PendingEventBudget {
 }
 
 impl PendingEventBudget {
-    /// `max_bytes` above `u32::MAX` is clamped; [`validate_transport_config`] rejects such values earlier.
+    /// Clamps `max_bytes` to the `u32` permit count supported by Tokio. Builders reject larger values.
     pub fn new(max_bytes: usize) -> Self {
         let max_bytes = u32::try_from(max_bytes).unwrap_or(u32::MAX);
         Self {
@@ -235,7 +209,7 @@ impl PendingEventBudget {
         }
     }
 
-    /// Waits until the budget can hold `size` bytes.
+    /// An event above the budget acquires all permits, waiting for earlier events and blocking later ones.
     #[expect(clippy::missing_panics_doc, reason = "the semaphore is never closed")]
     pub async fn acquire(&self, size: usize) -> OwnedSemaphorePermit {
         let permits = u32::try_from(size).unwrap_or(u32::MAX).min(self.max_bytes);
@@ -246,9 +220,7 @@ impl PendingEventBudget {
     }
 }
 
-/// Validates channel capacity, the pending event budget, and the outgoing WebSocket buffer limits.
-///
-/// tungstenite buffers up to `write_buffer_size` bytes before flushing, so
+/// Tungstenite buffers up to `write_buffer_size` bytes before flushing, so
 /// `max_write_buffer_size` must also fit one maximum outgoing message plus
 /// [`OUTGOING_FRAME_OVERHEAD`]; otherwise sending it can fail while earlier data
 /// is still buffered.
@@ -448,13 +420,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn oversized_pending_event_takes_the_whole_budget_instead_of_waiting_forever() {
-        let budget = PendingEventBudget::new(4);
-        let oversized = budget.acquire(16).await;
-        let mut next = Box::pin(budget.acquire(1));
-        assert!(futures_util::poll!(&mut next).is_pending());
-        drop(oversized);
-        let _next = timeout(TEST_TIMEOUT, next).await.unwrap();
+    async fn a_full_budget_blocks_later_events_until_the_permit_is_dropped() {
+        let above_permit_limit = u32::MAX as usize + 1;
+        for (max_bytes, size, permits) in [
+            (4, 4, 4),
+            (4, 16, 4),
+            (4, above_permit_limit, 4),
+            (above_permit_limit, usize::MAX, u32::MAX as usize),
+        ] {
+            let budget = PendingEventBudget::new(max_bytes);
+            let full = timeout(TEST_TIMEOUT, budget.acquire(size)).await.unwrap();
+            assert_eq!(full.num_permits(), permits);
+            let mut next = Box::pin(budget.acquire(1));
+            assert!(futures_util::poll!(&mut next).is_pending());
+            drop(full);
+            let _next = timeout(TEST_TIMEOUT, next).await.unwrap();
+        }
     }
 
     #[test]

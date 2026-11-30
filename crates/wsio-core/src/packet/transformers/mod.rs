@@ -40,18 +40,12 @@ enum WsIoPacketTransformerKind {
     Custom(Arc<dyn WsIoPacketCustomTransformer>),
 }
 
-/// A packet transformation strategy for a client or server; peers must select the same one.
+/// Both peers must select the same transformation.
 ///
-/// [`Default::default`] is a no-op that returns the input allocation unchanged.
-///
-/// The built-in compression strategies frame each packet as a one-byte descriptor
-/// (bits 5-7: version `1`, bits 1-4: algorithm, bit 0: compressed), a big-endian
-/// `u32` original length, and the raw or compressed payload. Packets below the
-/// compression threshold, or that compression does not shrink, are sent raw.
-/// With a Tokio runtime, compression and decompression at or above the blocking threshold run on
-/// Tokio's blocking pool, at most `available_parallelism` tasks at a time per transformer and its
-/// clones; dropping a [`Self::decode`] or [`Self::encode`] future does not stop work already
-/// submitted there. zstd contexts are reused across calls and clones.
+/// Built-in compression and decompression run inline outside Tokio. Within Tokio, work at or above
+/// `blocking_threshold` runs on the blocking pool, with `available_parallelism` slots shared by
+/// clones. Submitted work continues if the caller drops the future. Encoding measures the input
+/// length, and decoding measures the larger of the payload and original lengths.
 #[derive(Clone, Default)]
 pub struct WsIoPacketTransformer {
     kind: WsIoPacketTransformerKind,
@@ -110,8 +104,7 @@ impl WsIoPacketTransformer {
         }
     }
 
-    /// Creates a built-in LZ4 transformer: frame algorithm `2`, with a bare LZ4 block
-    /// payload (no LZ4 frame or length prefix).
+    /// The compressed payload is a bare LZ4 block.
     #[cfg(feature = "packet-transformer-lz4")]
     pub fn lz4(config: WsIoPacketLz4TransformerConfig) -> Self {
         Self {
@@ -119,7 +112,8 @@ impl WsIoPacketTransformer {
         }
     }
 
-    /// Creates a built-in zstd transformer: frame algorithm `1`, with a zstd frame payload.
+    /// The compressed payload is a zstd frame. Compression and decompression contexts are reused
+    /// across calls and clones.
     #[cfg(feature = "packet-transformer-zstd")]
     pub fn zstd(config: WsIoPacketZstdTransformerConfig) -> Self {
         Self {
