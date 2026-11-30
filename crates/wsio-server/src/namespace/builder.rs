@@ -93,7 +93,7 @@ impl WsIoServerNamespaceBuilder {
         self.config.settings.validate()?;
 
         let namespace = WsIoServerNamespace::new(self.config, &self.runtime);
-        self.runtime.insert_namespace(Arc::clone(&namespace))?;
+        self.runtime.insert_namespace(&namespace)?;
         Ok(namespace)
     }
 

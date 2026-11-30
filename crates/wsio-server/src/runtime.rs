@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::hash_map::Entry,
     sync::{
         Arc,
@@ -30,6 +31,22 @@ use crate::{
     namespace::WsIoServerNamespace,
     settings::WsIoServerConfig,
 };
+
+fn namespace_lookup_path(path: &str) -> Option<Cow<'_, str>> {
+    // Only validated paths can be registered, so an exact lookup also rejects invalid segments.
+    if path.is_empty() || path.starts_with('/') {
+        let path = path.trim_end_matches('/');
+        if path.is_empty() {
+            return Some(Cow::Borrowed("/"));
+        }
+
+        if !path.contains("//") {
+            return Some(Cow::Borrowed(path));
+        }
+    }
+
+    resolve_path(path).ok().map(Cow::Owned)
+}
 
 #[derive(Debug)]
 pub(crate) struct WsIoServerRuntime {
@@ -138,8 +155,8 @@ impl WsIoServerRuntime {
 
     #[inline]
     pub(crate) fn get_namespace(&self, path: &str) -> Option<Arc<WsIoServerNamespace>> {
-        let path = resolve_path(path).ok()?;
-        self.namespaces.read().get(&path).cloned()
+        let path = namespace_lookup_path(path)?;
+        self.namespaces.read().get(path.as_ref()).cloned()
     }
 
     #[inline]
@@ -148,8 +165,8 @@ impl WsIoServerRuntime {
     }
 
     #[inline]
-    pub(crate) fn insert_namespace(&self, namespace: Arc<WsIoServerNamespace>) -> WsIoResult<()> {
-        let path = namespace.path().to_owned();
+    pub(crate) fn insert_namespace(&self, namespace: &Arc<WsIoServerNamespace>) -> WsIoResult<()> {
+        let path = namespace.path();
         let mut namespaces = self.namespaces.write();
         // Checked under the write lock: shutdown stops running before snapshotting the map, so a
         // registration either lands in that snapshot or sees the stopped state.
@@ -160,22 +177,18 @@ impl WsIoServerRuntime {
             ));
         }
 
-        match namespaces.entry(path) {
-            Entry::Occupied(entry) => {
-                #[cfg(feature = "tracing")]
-                tracing::debug!(namespace = entry.key(), "refusing duplicate namespace registration");
-                Err(WsIoError::invalid_config(format!(
-                    "Namespace {} already exists",
-                    entry.key()
-                )))
-            },
-            Entry::Vacant(entry) => {
-                #[cfg(feature = "tracing")]
-                tracing::info!(namespace = entry.key(), "registered namespace");
-                entry.insert(namespace);
-                Ok(())
-            },
+        if let Entry::Vacant(entry) = namespaces.entry(path.to_owned()) {
+            entry.insert(Arc::clone(namespace));
+            drop(namespaces);
+            #[cfg(feature = "tracing")]
+            tracing::info!(namespace = path, "registered namespace");
+            return Ok(());
         }
+
+        drop(namespaces);
+        #[cfg(feature = "tracing")]
+        tracing::debug!(namespace = path, "refusing duplicate namespace registration");
+        Err(WsIoError::invalid_config(format!("Namespace {path} already exists")))
     }
 
     #[inline]
@@ -184,15 +197,15 @@ impl WsIoServerRuntime {
     }
 
     pub(crate) async fn remove_namespace(&self, path: &str) {
+        let lookup = namespace_lookup_path(path);
         // Hold one lock so server shutdown sees the namespace in its snapshot or in the tracker.
-        let shutdown_task = resolve_path(path).ok().and_then(|path| {
+        let shutdown_task = lookup.as_deref().and_then(|path| {
             let mut namespaces = self.namespaces.write();
-            namespaces.remove(&path).map(|namespace| {
-                #[cfg(feature = "tracing")]
-                tracing::info!(namespace = namespace.path(), "removing namespace");
+            let namespace = namespaces.remove(path)?;
+            Some(
                 self.removed_namespace_tracker
-                    .spawn(async move { namespace.shutdown().await })
-            })
+                    .track_future(async move { namespace.shutdown().await }),
+            )
         });
 
         let Some(shutdown_task) = shutdown_task else {
@@ -205,7 +218,9 @@ impl WsIoServerRuntime {
             return;
         };
 
-        let _ = shutdown_task.await;
+        #[cfg(feature = "tracing")]
+        tracing::info!(namespace = lookup.as_deref(), "removing namespace");
+        let _ = tokio::task::spawn(shutdown_task).await;
     }
 
     pub(crate) fn room_connection_count(&self, room_name: &str) -> u64 {

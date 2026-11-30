@@ -646,6 +646,7 @@ mod tests {
             .on_close_handler_timeout(Duration::from_secs(60))
             .build()
             .unwrap();
+
         let connected = CancellationToken::new();
         let release_close = CancellationToken::new();
         let (on_connected, on_release) = (connected.clone(), release_close.clone());
