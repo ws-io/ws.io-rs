@@ -2,8 +2,9 @@
 name = "wsio-core"
 version = "0.17.0"
 edition.workspace = true
+rust-version.workspace = true
 
-description = "Shared packet, event, and task primitives for ws.io."
+description = ""
 # documentation = "https://docs.rs/crate-name"
 # homepage.workspace = true
 license.workspace = true
@@ -14,13 +15,12 @@ categories.workspace = true
 keywords.workspace = true
 
 include = [
-  "Cargo.toml",
-  "LICENSE*",
-  "README.md",
-  "benches/**",
-  "examples/**",
-  "src/**",
-  "tests/**",
+  "/LICENSE*",
+  "/benches/**",
+  "/build.rs",
+  "/examples/**",
+  "/src/**",
+  "/tests/**",
 ]
 
 # Prevent accidental publishing for private/internal crates.
@@ -37,6 +37,9 @@ include = [
 # [package.metadata]
 
 
+[package.metadata.docs.rs]
+all-features = true
+
 # =============================================================================
 # Lints
 # =============================================================================
@@ -51,15 +54,13 @@ workspace = true
 [features]
 default = []
 
-# Convenience aliases.
-all = [
+# Enables every feature.
+full = [
   "packet-codec-cbor",
   "packet-codec-postcard",
   "packet-transformer-lz4",
   "packet-transformer-zstd",
 ]
-
-full = ["all"]
 
 # Example:
 # serde = ["dep:serde"]
@@ -288,4 +289,10 @@ tokio = { version = "1.54.1", features = ["test-util"] }
 # [[test]]
 # name = "integration"
 # path = "tests/integration.rs"
+# required-features = []
+
+# [[bench]]
+# name = "benchmark-name"
+# path = "benches/benchmark-name.rs"
+# harness = false
 # required-features = []
