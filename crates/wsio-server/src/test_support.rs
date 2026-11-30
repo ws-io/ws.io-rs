@@ -62,13 +62,9 @@ pub(crate) async fn ready_connection(
 
     connection.init().await.unwrap();
     messages.try_recv().unwrap();
-    let response = namespace
-        .config
-        .packet_codec
-        .encode(&WsIoPacket::new_init(None))
-        .unwrap();
-
-    let response = namespace.config.packet_transformer.encode(response).await.unwrap();
+    let settings = &namespace.config.settings;
+    let response = settings.packet_codec.encode(&WsIoPacket::new_init(None)).unwrap();
+    let response = settings.packet_transformer.encode(response).await.unwrap();
     connection.handle_incoming_packet(response).await.unwrap();
     messages.try_recv().unwrap();
     (connection, messages)

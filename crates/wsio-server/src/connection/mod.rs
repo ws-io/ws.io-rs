@@ -169,11 +169,11 @@ impl WsIoServerConnection {
         tokio::sync::mpsc::Receiver<Message>,
         tokio::sync::mpsc::Receiver<PendingEvent>,
     ) {
-        let channel_capacity = namespace.config.channel_capacity;
+        let channel_capacity = namespace.config.settings.channel_capacity;
         let (event_queue_tx, event_queue_rx) = tokio::sync::mpsc::channel(channel_capacity);
         let (message_tx, message_rx) = tokio::sync::mpsc::channel(channel_capacity);
         let id = NEXT_CONNECTION_ID.fetch_add(1, Ordering::Relaxed);
-        let pending_event_budget = PendingEventBudget::new(namespace.config.max_pending_event_bytes);
+        let pending_event_budget = PendingEventBudget::new(namespace.config.settings.max_pending_event_bytes);
 
         #[cfg(feature = "tracing")]
         tracing::debug!(
@@ -252,8 +252,12 @@ impl WsIoServerConnection {
         if let Some(init_response_handler) = &self.namespace.config.init_response_handler {
             self.with_timeout(
                 "init response handler",
-                self.namespace.config.init_response_handler_timeout,
-                init_response_handler(Arc::clone(self), packet_data, &self.namespace.config.packet_codec),
+                self.namespace.config.settings.init_response_handler_timeout,
+                init_response_handler(
+                    Arc::clone(self),
+                    packet_data,
+                    &self.namespace.config.settings.packet_codec,
+                ),
             )
             .await?;
         }
@@ -263,7 +267,7 @@ impl WsIoServerConnection {
         if let Some(middleware) = &self.namespace.config.middleware {
             self.with_timeout(
                 "middleware",
-                self.namespace.config.middleware_execution_timeout,
+                self.namespace.config.settings.middleware_execution_timeout,
                 async {
                     middleware(Arc::clone(self)).await.map_err(|source| WsIoError::Handler {
                         handler: "middleware",
@@ -280,7 +284,7 @@ impl WsIoServerConnection {
         if let Some(on_connect_handler) = &self.namespace.config.on_connect_handler {
             self.with_timeout(
                 "on_connect handler",
-                self.namespace.config.on_connect_handler_timeout,
+                self.namespace.config.settings.on_connect_handler_timeout,
                 async {
                     on_connect_handler(Arc::clone(self))
                         .await
@@ -380,7 +384,7 @@ impl WsIoServerConnection {
         let on_close_handler = self.on_close_handler.lock().take();
         if let Some(on_close_handler) = on_close_handler
             && let Err(_err) = timeout(
-                self.namespace.config.on_close_handler_timeout,
+                self.namespace.config.settings.on_close_handler_timeout,
                 on_close_handler(Arc::clone(self)),
             )
             .await
@@ -417,8 +421,14 @@ impl WsIoServerConnection {
 
     pub(super) async fn handle_incoming_packet(self: &Arc<Self>, encoded_packet: Bytes) -> WsIoResult<()> {
         let (packet, decoded_len) = {
-            let encoded_packet = self.namespace.config.packet_transformer.decode(encoded_packet).await?;
-            match self.namespace.config.packet_codec.decode(&encoded_packet) {
+            let encoded_packet = self
+                .namespace
+                .config
+                .settings
+                .packet_transformer
+                .decode(encoded_packet)
+                .await?;
+            match self.namespace.config.settings.packet_codec.decode(&encoded_packet) {
                 Ok(packet) => (packet, encoded_packet.len()),
                 Err(err) => {
                     #[cfg(feature = "tracing")]
@@ -455,8 +465,8 @@ impl WsIoServerConnection {
         let init_request_data = if let Some(init_request_handler) = &self.namespace.config.init_request_handler {
             self.with_timeout(
                 "init request handler",
-                self.namespace.config.init_request_handler_timeout,
-                init_request_handler(Arc::clone(self), &self.namespace.config.packet_codec),
+                self.namespace.config.settings.init_request_handler_timeout,
+                init_request_handler(Arc::clone(self), &self.namespace.config.settings.packet_codec),
             )
             .await?
         } else {
@@ -469,7 +479,7 @@ impl WsIoServerConnection {
 
         let connection = Arc::clone(self);
         let init_timeout_task = tokio::task::spawn(async move {
-            sleep(connection.namespace.config.init_response_timeout).await;
+            sleep(connection.namespace.config.settings.init_response_timeout).await;
             // Excludes `handle_init_packet`, which leaves AwaitingInit through the same atomic transition.
             if connection
                 .state
@@ -531,7 +541,7 @@ impl WsIoServerConnection {
                         .dispatch_event_packet(
                             Arc::clone(&connection),
                             event,
-                            &connection.namespace.config.packet_codec,
+                            &connection.namespace.config.settings.packet_codec,
                             event_packet.data,
                             &cancel_token,
                         )
@@ -598,7 +608,7 @@ impl WsIoServerConnection {
     pub async fn disconnect(&self) {
         self.disconnect_after(
             self.send_packet(&WsIoPacket::new_disconnect()),
-            tokio::time::Instant::now().checked_add(self.namespace.config.disconnect_timeout),
+            tokio::time::Instant::now().checked_add(self.namespace.config.settings.disconnect_timeout),
         )
         .await;
     }
@@ -636,7 +646,7 @@ impl WsIoServerConnection {
             self.namespace
                 .encode_packet_to_message(&WsIoPacket::new_event(
                     event.as_ref(),
-                    data.map(|data| self.namespace.config.packet_codec.encode_data(data))
+                    data.map(|data| self.namespace.config.settings.packet_codec.encode_data(data))
                         .transpose()?,
                 ))
                 .await?,
@@ -856,10 +866,10 @@ mod tests {
     }
 
     async fn incoming(connection: &Arc<WsIoServerConnection>, packet: WsIoPacket) -> WsIoResult<()> {
-        let config = &connection.namespace.config;
-        let encoded_packet = config
+        let settings = &connection.namespace.config.settings;
+        let encoded_packet = settings
             .packet_transformer
-            .encode(config.packet_codec.encode(&packet)?)
+            .encode(settings.packet_codec.encode(&packet)?)
             .await?;
 
         connection.handle_incoming_packet(encoded_packet).await
@@ -870,9 +880,9 @@ mod tests {
             panic!("expected a binary packet")
         };
 
-        let config = &connection.namespace.config;
-        let bytes = config.packet_transformer.decode(bytes.clone()).await.unwrap();
-        config.packet_codec.decode(&bytes).unwrap()
+        let settings = &connection.namespace.config.settings;
+        let bytes = settings.packet_transformer.decode(bytes.clone()).await.unwrap();
+        settings.packet_codec.decode(&bytes).unwrap()
     }
 
     async fn ready(connection: &Arc<WsIoServerConnection>, messages: &mut tokio::sync::mpsc::Receiver<Message>) {
@@ -1145,7 +1155,15 @@ mod tests {
         let event = || {
             WsIoPacket::new_event(
                 "e",
-                Some(connection.namespace.config.packet_codec.encode_data(&7_u8).unwrap()),
+                Some(
+                    connection
+                        .namespace
+                        .config
+                        .settings
+                        .packet_codec
+                        .encode_data(&7_u8)
+                        .unwrap(),
+                ),
             )
         };
 
@@ -1289,6 +1307,7 @@ mod tests {
             connection
                 .namespace
                 .config
+                .settings
                 .packet_codec
                 .decode_data::<u32>(&packet.data.unwrap())
                 .unwrap(),
@@ -1298,7 +1317,13 @@ mod tests {
         incoming(
             &connection,
             WsIoPacket::new_init(Some(
-                connection.namespace.config.packet_codec.encode_data(&8_u32).unwrap(),
+                connection
+                    .namespace
+                    .config
+                    .settings
+                    .packet_codec
+                    .encode_data(&8_u32)
+                    .unwrap(),
             )),
         )
         .await

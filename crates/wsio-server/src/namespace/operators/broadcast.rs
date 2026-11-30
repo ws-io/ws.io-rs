@@ -124,8 +124,8 @@ impl WsIoServerNamespaceBroadcastOperator {
             return;
         }
 
-        let config = &self.namespace.config;
-        let deadline = tokio::time::Instant::now().checked_add(config.disconnect_timeout);
+        let settings = &self.namespace.config.settings;
+        let deadline = tokio::time::Instant::now().checked_add(settings.disconnect_timeout);
         let Some(Ok(message)) = until_deadline(
             deadline,
             self.namespace.encode_packet_to_message(&WsIoPacket::new_disconnect()),
@@ -140,7 +140,7 @@ impl WsIoServerNamespaceBroadcastOperator {
         };
 
         iter(targets)
-            .for_each_concurrent(config.broadcast_concurrency_limit, |connection| {
+            .for_each_concurrent(settings.broadcast_concurrency_limit, |connection| {
                 let message = message.clone();
                 async move { connection.disconnect_with_message(message, deadline).await }
             })
@@ -175,7 +175,7 @@ impl WsIoServerNamespaceBroadcastOperator {
             .namespace
             .encode_packet_to_message(&WsIoPacket::new_event(
                 event,
-                data.map(|data| self.namespace.config.packet_codec.encode_data(data))
+                data.map(|data| self.namespace.config.settings.packet_codec.encode_data(data))
                     .transpose()?,
             ))
             .await?;
@@ -190,10 +190,10 @@ impl WsIoServerNamespaceBroadcastOperator {
         });
 
         if !full_targets.is_empty() {
-            let send_timeout = self.namespace.config.broadcast_send_timeout;
+            let send_timeout = self.namespace.config.settings.broadcast_send_timeout;
             iter(full_targets)
                 .for_each_concurrent(
-                    self.namespace.config.broadcast_concurrency_limit,
+                    self.namespace.config.settings.broadcast_concurrency_limit,
                     async |(connection, message)| {
                         if timeout(send_timeout, connection.emit_event_message(message))
                             .await
@@ -313,13 +313,20 @@ mod tests {
                         panic!("expected event")
                     };
 
-                    let bytes = namespace.config.packet_transformer.decode(bytes).await.unwrap();
-                    let packet = namespace.config.packet_codec.decode(&bytes).unwrap();
+                    let bytes = namespace
+                        .config
+                        .settings
+                        .packet_transformer
+                        .decode(bytes)
+                        .await
+                        .unwrap();
+                    let packet = namespace.config.settings.packet_codec.decode(&bytes).unwrap();
                     assert!(matches!(packet.r#type, WsIoPacketType::Event));
                     assert_eq!(packet.key.as_deref(), Some("e"));
                     assert_eq!(
                         namespace
                             .config
+                            .settings
                             .packet_codec
                             .decode_data::<u8>(&packet.data.unwrap())
                             .unwrap(),
@@ -350,8 +357,14 @@ mod tests {
                 panic!("expected event")
             };
 
-            let bytes = namespace.config.packet_transformer.decode(bytes).await.unwrap();
-            namespace.config.packet_codec.decode(&bytes).unwrap().key
+            let bytes = namespace
+                .config
+                .settings
+                .packet_transformer
+                .decode(bytes)
+                .await
+                .unwrap();
+            namespace.config.settings.packet_codec.decode(&bytes).unwrap().key
         };
 
         timeout(TEST_TIMEOUT, namespace.emit::<()>("first", None))

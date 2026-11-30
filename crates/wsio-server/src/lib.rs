@@ -10,6 +10,7 @@ pub mod namespace;
 mod request;
 pub mod request_adapters;
 mod runtime;
+mod settings;
 
 #[cfg(test)]
 mod test_support;

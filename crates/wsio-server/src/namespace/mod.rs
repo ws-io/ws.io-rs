@@ -107,9 +107,12 @@ impl WsIoServerNamespace {
             "handling upgraded WebSocket request"
         );
 
-        let mut ws_stream =
-            WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, Some(self.config.websocket_config))
-                .await;
+        let mut ws_stream = WebSocketStream::from_raw_socket(
+            TokioIo::new(upgraded),
+            Role::Server,
+            Some(self.config.settings.websocket_config),
+        )
+        .await;
 
         let runtime_running = self.runtime.upgrade().is_some_and(|runtime| runtime.is_running());
         if !runtime_running || !self.is_running() {
@@ -124,7 +127,7 @@ impl WsIoServerNamespace {
             select! {
                 biased;
                 () = self.cancel_token.cancelled() => {},
-                result = timeout(self.config.disconnect_timeout, async {
+                result = timeout(self.config.settings.disconnect_timeout, async {
                     ws_stream
                         .send(self.encode_packet_to_message(&WsIoPacket::new_disconnect()).await?)
                         .await?;
@@ -155,7 +158,7 @@ impl WsIoServerNamespace {
 
         let (ws_stream_writer, mut ws_stream_reader) = ws_stream.split();
         let connection_clone = Arc::clone(&connection);
-        let connection_idle_timeout = self.config.connection_idle_timeout;
+        let connection_idle_timeout = self.config.settings.connection_idle_timeout;
         // Created before spawning so the guard fires even if the task panics or never starts.
         let cancel_on_read_exit = connection.cancel_token().drop_guard();
         let read_ws_stream_task = tokio::task::spawn(async move {
@@ -254,7 +257,7 @@ impl WsIoServerNamespace {
         shutdown_websocket_stream_tasks(
             read_ws_stream_task,
             write_ws_stream_task,
-            self.config.disconnect_timeout,
+            self.config.settings.disconnect_timeout,
         )
         .await;
 
@@ -303,9 +306,9 @@ impl WsIoServerNamespace {
     #[inline]
     pub(crate) async fn encode_packet_to_message(&self, packet: &WsIoPacket) -> WsIoResult<Message> {
         encode_packet_to_message(
-            &self.config.packet_codec,
-            &self.config.packet_transformer,
-            self.config.max_outgoing_message_size,
+            &self.config.settings.packet_codec,
+            &self.config.settings.packet_transformer,
+            self.config.settings.max_outgoing_message_size,
             packet,
         )
         .await
@@ -336,7 +339,7 @@ impl WsIoServerNamespace {
             let upgrade_result = select! {
                 biased;
                 () = namespace.cancel_token.cancelled() => return,
-                result = timeout(namespace.config.http_request_upgrade_timeout, on_upgrade) => result,
+                result = timeout(namespace.config.settings.http_request_upgrade_timeout, on_upgrade) => result,
             };
 
             match upgrade_result {
@@ -359,7 +362,7 @@ impl WsIoServerNamespace {
                     tracing::warn!(
                         namespace = namespace.config.path,
                         error = %_err,
-                        timeout_ms = u64::try_from(namespace.config.http_request_upgrade_timeout.as_millis())
+                        timeout_ms = u64::try_from(namespace.config.settings.http_request_upgrade_timeout.as_millis())
                             .unwrap_or(u64::MAX),
                         "HTTP upgrade timed out"
                     );

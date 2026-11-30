@@ -24,7 +24,6 @@ use crate::{
             codecs::WsIoPacketCodec,
             transformers::WsIoPacketTransformer,
         },
-        transport::validate_transport_config,
         utils::path::resolve_path,
     },
     runtime::WsIoServerRuntime,
@@ -50,96 +49,80 @@ impl WsIoServerNamespaceBuilder {
     pub(crate) fn new(path: &str, runtime: Arc<WsIoServerRuntime>) -> Self {
         Self {
             config: WsIoServerNamespaceConfig {
-                broadcast_concurrency_limit: runtime.config.broadcast_concurrency_limit,
-                broadcast_send_timeout: runtime.config.broadcast_send_timeout,
-                channel_capacity: runtime.config.channel_capacity,
-                connection_idle_timeout: runtime.config.connection_idle_timeout,
-                disconnect_timeout: runtime.config.disconnect_timeout,
-                http_request_upgrade_timeout: runtime.config.http_request_upgrade_timeout,
                 init_request_handler: None,
-                init_request_handler_timeout: runtime.config.init_request_handler_timeout,
                 init_response_handler: None,
-                init_response_handler_timeout: runtime.config.init_response_handler_timeout,
-                init_response_timeout: runtime.config.init_response_timeout,
-                max_outgoing_message_size: runtime.config.max_outgoing_message_size,
-                max_pending_event_bytes: runtime.config.max_pending_event_bytes,
                 middleware: None,
-                middleware_execution_timeout: runtime.config.middleware_execution_timeout,
                 on_connect_handler: None,
-                on_close_handler_timeout: runtime.config.on_close_handler_timeout,
-                on_connect_handler_timeout: runtime.config.on_connect_handler_timeout,
                 on_ready_handler: None,
-                packet_codec: runtime.config.packet_codec.clone(),
-                packet_transformer: runtime.config.packet_transformer.clone(),
                 path: path.to_owned(),
-                websocket_config: runtime.config.websocket_config,
+                settings: runtime.config.settings.clone(),
             },
             runtime,
         }
     }
 
     pub fn broadcast_concurrency_limit(mut self, broadcast_concurrency_limit: usize) -> Self {
-        self.config.broadcast_concurrency_limit = broadcast_concurrency_limit;
+        self.config.settings.broadcast_concurrency_limit = broadcast_concurrency_limit;
         self
     }
 
     pub fn broadcast_send_timeout(mut self, duration: Duration) -> Self {
-        self.config.broadcast_send_timeout = duration;
+        self.config.settings.broadcast_send_timeout = duration;
         self
     }
 
     pub fn channel_capacity(mut self, channel_capacity: usize) -> Self {
-        self.config.channel_capacity = channel_capacity;
+        self.config.settings.channel_capacity = channel_capacity;
         self
     }
 
     pub fn connection_idle_timeout(mut self, duration: Option<Duration>) -> Self {
-        self.config.connection_idle_timeout = duration;
+        self.config.settings.connection_idle_timeout = duration;
         self
     }
 
     pub fn disconnect_timeout(mut self, duration: Duration) -> Self {
-        self.config.disconnect_timeout = duration;
+        self.config.settings.disconnect_timeout = duration;
         self
     }
 
     pub fn http_request_upgrade_timeout(mut self, duration: Duration) -> Self {
-        self.config.http_request_upgrade_timeout = duration;
+        self.config.settings.http_request_upgrade_timeout = duration;
         self
     }
 
     pub fn init_request_handler_timeout(mut self, duration: Duration) -> Self {
-        self.config.init_request_handler_timeout = duration;
+        self.config.settings.init_request_handler_timeout = duration;
         self
     }
 
     pub fn init_response_handler_timeout(mut self, duration: Duration) -> Self {
-        self.config.init_response_handler_timeout = duration;
+        self.config.settings.init_response_handler_timeout = duration;
         self
     }
 
     pub fn init_response_timeout(mut self, duration: Duration) -> Self {
-        self.config.init_response_timeout = duration;
+        self.config.settings.init_response_timeout = duration;
         self
     }
 
     pub fn max_outgoing_message_size(mut self, max_outgoing_message_size: usize) -> Self {
-        self.config.max_outgoing_message_size = max_outgoing_message_size;
+        self.config.settings.max_outgoing_message_size = max_outgoing_message_size;
         self
     }
 
     pub fn max_pending_event_bytes(mut self, max_pending_event_bytes: usize) -> Self {
-        self.config.max_pending_event_bytes = max_pending_event_bytes;
+        self.config.settings.max_pending_event_bytes = max_pending_event_bytes;
         self
     }
 
     pub fn middleware_execution_timeout(mut self, duration: Duration) -> Self {
-        self.config.middleware_execution_timeout = duration;
+        self.config.settings.middleware_execution_timeout = duration;
         self
     }
 
     pub fn on_close_handler_timeout(mut self, duration: Duration) -> Self {
-        self.config.on_close_handler_timeout = duration;
+        self.config.settings.on_close_handler_timeout = duration;
         self
     }
 
@@ -157,7 +140,7 @@ impl WsIoServerNamespaceBuilder {
     }
 
     pub fn on_connect_handler_timeout(mut self, duration: Duration) -> Self {
-        self.config.on_connect_handler_timeout = duration;
+        self.config.settings.on_connect_handler_timeout = duration;
         self
     }
 
@@ -176,12 +159,12 @@ impl WsIoServerNamespaceBuilder {
     }
 
     pub fn packet_codec(mut self, packet_codec: WsIoPacketCodec) -> Self {
-        self.config.packet_codec = packet_codec;
+        self.config.settings.packet_codec = packet_codec;
         self
     }
 
     pub fn packet_transformer(mut self, packet_transformer: WsIoPacketTransformer) -> Self {
-        self.config.packet_transformer = packet_transformer;
+        self.config.settings.packet_transformer = packet_transformer;
         self
     }
 
@@ -189,16 +172,11 @@ impl WsIoServerNamespaceBuilder {
     ///
     /// # Errors
     ///
-    /// Fails if [`resolve_path`] or [`validate_transport_config`] rejects the settings, or the
-    /// path is already registered.
+    /// Fails if [`resolve_path`] or [`validate_transport_config`](crate::core::transport::validate_transport_config)
+    /// rejects the settings, or the path is already registered.
     pub fn register(mut self) -> WsIoResult<Arc<WsIoServerNamespace>> {
         self.config.path = resolve_path(&self.config.path)?;
-        validate_transport_config(
-            &self.config.websocket_config,
-            self.config.channel_capacity,
-            self.config.max_outgoing_message_size,
-            self.config.max_pending_event_bytes,
-        )?;
+        self.config.settings.validate()?;
 
         let namespace = WsIoServerNamespace::new(self.config, &self.runtime);
         self.runtime.insert_namespace(Arc::clone(&namespace))?;
@@ -206,12 +184,12 @@ impl WsIoServerNamespaceBuilder {
     }
 
     pub fn websocket_config(mut self, websocket_config: WebSocketConfig) -> Self {
-        self.config.websocket_config = websocket_config;
+        self.config.settings.websocket_config = websocket_config;
         self
     }
 
     pub fn websocket_config_mut<F: FnOnce(&mut WebSocketConfig)>(mut self, f: F) -> Self {
-        f(&mut self.config.websocket_config);
+        f(&mut self.config.settings.websocket_config);
         self
     }
 
