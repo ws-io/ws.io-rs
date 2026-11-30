@@ -41,7 +41,6 @@ use crate::{
     runtime::WsIoClientRuntime,
 };
 
-// Enums
 #[repr(u8)]
 #[derive(Debug, Eq, IntoPrimitive, PartialEq, TryFromPrimitive)]
 enum SessionState {
@@ -104,7 +103,6 @@ impl WsIoClientSession {
         )
     }
 
-    // Private methods
     #[inline]
     fn handle_disconnect_packet(&self) {
         #[cfg(feature = "tracing")]
@@ -133,7 +131,6 @@ impl WsIoClientSession {
     }
 
     async fn handle_init_packet(self: &Arc<Self>, packet_data: Option<&[u8]>) -> Result<()> {
-        // Verify current state; only valid from AwaitingInit → Initiating
         let state = self.state.get();
         if state == SessionState::AwaitingInit {
             self.state.try_transition(state, SessionState::Initiating)?;
@@ -146,10 +143,8 @@ impl WsIoClientSession {
         #[cfg(feature = "tracing")]
         tracing::debug!("received server init packet");
 
-        // Abort init-timeout task
         abort_locked_task(&self.init_timeout_task).await;
 
-        // Invoke init_handler with timeout protection if configured
         let response_data = if let Some(init_handler) = &self.runtime.config.init_handler {
             match timeout(
                 self.runtime.config.init_handler_timeout,
@@ -168,11 +163,9 @@ impl WsIoClientSession {
             None
         };
 
-        // Transition state to AwaitingReady
         self.state
             .try_transition(SessionState::Initiating, SessionState::AwaitingReady)?;
 
-        // Spawn ready-timeout watchdog to close session if Ready is not received in time
         let session = Arc::clone(self);
         *self.ready_timeout_task.lock().await = Some(tokio::task::spawn(async move {
             sleep(session.runtime.config.ready_packet_timeout).await;
@@ -183,12 +176,10 @@ impl WsIoClientSession {
             }
         }));
 
-        // Send init packet
         self.send_packet(&WsIoPacket::new_init(response_data)).await
     }
 
     async fn handle_ready_packet(self: &Arc<Self>) -> Result<()> {
-        // Verify current state; only valid from AwaitingReady → Ready
         let state = self.state.get();
         if state == SessionState::AwaitingReady {
             self.state.try_transition(state, SessionState::Ready)?;
@@ -201,15 +192,11 @@ impl WsIoClientSession {
         #[cfg(feature = "tracing")]
         tracing::debug!("client session is ready");
 
-        // Abort ready-timeout task
         abort_locked_task(&self.ready_timeout_task).await;
 
-        // Wake send event message task
         self.runtime.wake_send_event_message_task_notify.notify_waiters();
 
-        // Invoke on_session_ready_handler if configured
-        if let Some(on_session_ready_handler) = self.runtime.config.on_session_ready_handler.clone() {
-            // Run handler asynchronously in a detached task
+        if let Some(on_session_ready_handler) = &self.runtime.config.on_session_ready_handler {
             self.spawn_task(on_session_ready_handler(Arc::clone(self)));
         }
 
@@ -225,18 +212,15 @@ impl WsIoClientSession {
             .await
     }
 
-    // Protected methods
     pub(super) async fn cleanup(self: &Arc<Self>) {
         #[cfg(feature = "tracing")]
         tracing::debug!("cleaning up client session");
 
-        // Set state to Closing
         self.state.store(SessionState::Closing);
 
         // Revoke work immediately, including when the transport closed independently.
         self.cancel_token.cancel();
 
-        // Abort tasks
         let event_dispatcher_task = self.event_dispatcher_task.lock().await.take();
         if let Some(event_dispatcher_task) = event_dispatcher_task {
             event_dispatcher_task.abort();
@@ -247,7 +231,6 @@ impl WsIoClientSession {
         abort_locked_task(&self.ping_task).await;
         abort_locked_task(&self.ready_timeout_task).await;
 
-        // Invoke on_session_close_handler with timeout protection if configured
         if let Some(on_session_close_handler) = &self.runtime.config.on_session_close_handler
             && let Err(_err) = timeout(
                 self.runtime.config.on_session_close_handler_timeout,
@@ -259,7 +242,6 @@ impl WsIoClientSession {
             tracing::warn!(error = %_err, "client session close handler timed out");
         }
 
-        // Set state to Closed
         self.state.store(SessionState::Closed);
 
         #[cfg(feature = "tracing")]
@@ -268,7 +250,6 @@ impl WsIoClientSession {
 
     #[inline]
     pub(super) fn close(&self) {
-        // Skip if session is already Closing or Closed, otherwise set state to Closing
         match self.state.get() {
             SessionState::Closed | SessionState::Closing => return,
             _state @ (SessionState::AwaitingInit
@@ -285,7 +266,7 @@ impl WsIoClientSession {
         // Revoke event dispatch and managed tasks before waiting for transport shutdown.
         self.cancel_token.cancel();
 
-        // Send websocket close frame to initiate graceful shutdown
+        // A full queue skips the close frame; transport shutdown can then wait up to disconnect_timeout.
         let _ = self.message_tx.try_send(Arc::new(Message::Close(None)));
     }
 
@@ -298,7 +279,6 @@ impl WsIoClientSession {
     }
 
     pub(super) async fn handle_incoming_packet(self: &Arc<Self>, encoded_packet: Bytes) -> Result<()> {
-        // TODO: lazy load
         let packet = {
             let encoded_packet = self.runtime.config.packet_transformer.decode(encoded_packet).await?;
             match self.runtime.config.packet_codec.decode(&encoded_packet) {
@@ -334,7 +314,6 @@ impl WsIoClientSession {
         tracing::debug!("client session awaiting server init packet");
         let session = Arc::clone(self);
 
-        // Create init-timeout watchdog to close session if init not received in time
         *self.init_timeout_task.lock().await = Some(tokio::task::spawn(async move {
             sleep(session.runtime.config.init_packet_timeout).await;
             if session.state.is(SessionState::AwaitingInit) {
@@ -344,7 +323,6 @@ impl WsIoClientSession {
             }
         }));
 
-        // Create ping task to send 1-byte heartbeat frame to keep the connection alive
         let session = Arc::clone(self);
         *self.ping_task.lock().await = Some(tokio::task::spawn(async move {
             loop {
@@ -353,6 +331,7 @@ impl WsIoClientSession {
                     #[cfg(feature = "tracing")]
                     tracing::warn!("failed to send client heartbeat; closing session");
                     session.close();
+                    break;
                 }
             }
         }));
@@ -413,19 +392,15 @@ impl WsIoClientSession {
         }));
     }
 
-    // Public methods
-    #[inline]
     pub fn client(&self) -> WsIoClient {
         WsIoClient(Arc::clone(&self.runtime))
     }
 
-    #[inline]
     pub fn is_ready(&self) -> bool {
         self.state.is(SessionState::Ready)
     }
 }
 
-// Constants/Statics
 static PING_MESSAGE: LazyLock<Arc<Message>> = LazyLock::new(|| Arc::new(Message::Binary(vec![0x01].into())));
 
 #[cfg(test)]

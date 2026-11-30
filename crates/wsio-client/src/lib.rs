@@ -30,20 +30,12 @@ use self::{
     session::WsIoClientSession,
 };
 
-// Structs
 #[derive(Debug, Clone)]
 pub struct WsIoClient(Arc<WsIoClientRuntime>);
 
 impl WsIoClient {
-    // Public methods
-
-    /// Creates a client builder using the no-op packet transformer.
-    ///
     /// The path in `url` selects the namespace; the WebSocket request path defaults
     /// to `/ws.io`. An existing `namespace` query parameter is replaced.
-    ///
-    /// Use [`WsIoClientBuilder::packet_transformer`] to configure a custom
-    /// packet transformer.
     ///
     /// # Errors
     ///
@@ -87,7 +79,6 @@ impl WsIoClient {
         self.0.emit(event.as_ref(), data).await
     }
 
-    #[inline]
     pub fn is_session_ready(&self) -> bool {
         self.0.is_session_ready()
     }

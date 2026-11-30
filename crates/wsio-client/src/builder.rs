@@ -37,18 +37,10 @@ use crate::{
     session::WsIoClientSession,
 };
 
-// Structs
-
-/// A builder for configuring and creating a [`WsIoClient`].
+/// Registering a callback replaces the previous callback of that kind. A timeout drops
+/// unfinished callback work without rolling back completed side effects.
 ///
-/// The input URL path selects the namespace. The WebSocket request path defaults to `/ws.io`.
-/// Both are normalized and validated with [`resolve_path`].
-///
-/// Configuration methods consume the builder and return the updated builder.
-/// Registering a callback replaces the previous callback of that kind. Callbacks
-/// return asynchronous work and may run concurrently for different sessions.
-/// No ordering is guaranteed across sessions. A timeout drops unfinished callback
-/// work without rolling back completed side effects.
+/// `Duration` timeouts cannot be disabled; only [`Self::connect_timeout`] accepts `None`.
 #[derive(Debug)]
 #[must_use]
 pub struct WsIoClientBuilder {
@@ -99,14 +91,9 @@ impl WsIoClientBuilder {
         })
     }
 
-    // Public methods
-
-    /// Builds a [`WsIoClient`] from this builder's configuration.
-    ///
     /// # Errors
     ///
-    /// Returns an error if channel capacity is invalid, the outgoing limit is zero,
-    /// or the write buffer cannot accommodate the outgoing limit and required overhead.
+    /// Returns the [`validate_transport_config`] error for the transport settings.
     pub fn build(self) -> Result<WsIoClient> {
         validate_transport_config(
             &self.config.websocket_config,
@@ -119,7 +106,7 @@ impl WsIoClientBuilder {
 
     /// Sets the message capacity of each internal channel.
     ///
-    /// Defaults to `2048`. Must be between 1 and [`tokio::sync::Semaphore::MAX_PERMITS`].
+    /// Must be between 1 and [`tokio::sync::Semaphore::MAX_PERMITS`].
     /// This limits message count, not bytes, and is independent of WebSocket buffer sizes.
     pub fn channel_capacity(mut self, channel_capacity: usize) -> Self {
         self.config.channel_capacity = channel_capacity;
@@ -128,10 +115,8 @@ impl WsIoClientBuilder {
 
     /// Sets the maximum duration for a WebSocket connection attempt.
     ///
-    /// This covers the transport connection and HTTP upgrade, but not ws.io
-    /// protocol initialization. Use [`Self::init_packet_timeout`] and
-    /// [`Self::ready_packet_timeout`] for initialization. Pass `None` to disable
-    /// the timeout.
+    /// This covers the transport connection and HTTP upgrade, not ws.io protocol
+    /// initialization.
     pub fn connect_timeout(mut self, duration: impl Into<Option<Duration>>) -> Self {
         self.config.connect_timeout = duration.into();
         self
@@ -146,10 +131,7 @@ impl WsIoClientBuilder {
         self
     }
 
-    /// Sets the maximum duration for the client init handler.
-    ///
-    /// The handler is registered with [`Self::with_init_handler`] and runs after
-    /// the server sends the init packet.
+    /// Sets the maximum duration for the [`Self::with_init_handler`] handler.
     pub fn init_handler_timeout(mut self, duration: Duration) -> Self {
         self.config.init_handler_timeout = duration;
         self
@@ -167,7 +149,7 @@ impl WsIoClientBuilder {
 
     /// Sets the maximum outgoing Binary payload size after packet transformation, excluding frame headers.
     ///
-    /// Defaults to 2 MiB; zero is rejected. The limit applies after codec encoding
+    /// Zero is rejected. The limit applies after codec encoding
     /// and transformation, before queueing. The write buffer must fit this limit
     /// plus its configured write threshold and [`OUTGOING_FRAME_OVERHEAD`](crate::core::transport::OUTGOING_FRAME_OVERHEAD) bytes.
     /// Messages are not fragmented; the peer must accept a frame of this size.
@@ -177,14 +159,10 @@ impl WsIoClientBuilder {
         self
     }
 
-    /// Registers a handler that runs when a client session closes.
+    /// Registers a handler that runs once when a client session closes.
     ///
-    /// The handler receives the closing session once during cleanup. Its returned
-    /// future is awaited; returned errors are ignored. A timeout drops the future
-    /// and is logged when the `tracing` feature is enabled.
-    ///
-    /// The handler runs during session cleanup and is bounded by
-    /// [`Self::on_session_close_handler_timeout`].
+    /// Session cleanup awaits it within [`Self::on_session_close_handler_timeout`];
+    /// returned errors are ignored.
     pub fn on_session_close<H, Fut>(mut self, handler: H) -> Self
     where
         H: Fn(Arc<WsIoClientSession>) -> Fut + Send + Sync + 'static,
@@ -200,20 +178,15 @@ impl WsIoClientBuilder {
         self
     }
 
-    /// Registers a handler that runs after a client session becomes ready.
+    /// Registers a handler that runs once in a background task after a client session becomes ready.
     ///
-    /// The handler receives the ready session once in a background task. Session
-    /// cancellation drops unfinished work. Returned errors are logged when the
-    /// `tracing` feature is enabled and do not fail the handshake.
-    ///
-    /// The handler is spawned after the ready packet is received and does not
-    /// block the connection handshake.
+    /// Session cancellation drops unfinished work. Returned errors do not fail the session.
     pub fn on_session_ready<H, Fut>(mut self, handler: H) -> Self
     where
         H: Fn(Arc<WsIoClientSession>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<()>> + Send + 'static,
     {
-        self.config.on_session_ready_handler = Some(Arc::new(move |session| Box::pin(handler(session))));
+        self.config.on_session_ready_handler = Some(Box::new(move |session| Box::pin(handler(session))));
         self
     }
 
@@ -263,15 +236,10 @@ impl WsIoClientBuilder {
 
     /// Registers an async modifier for the WebSocket HTTP request.
     ///
-    /// The modifier receives the owned request once per connection attempt and
-    /// returns the request to send. Its future is awaited before the transport
-    /// connection timeout starts. An error ends the attempt; the runtime may retry
-    /// after the configured reconnect delay. Cancellation does not undo completed
-    /// side effects.
-    ///
-    /// The modifier can add headers or adjust request metadata before
-    /// [`tokio_tungstenite::connect_async_with_config`] is called. An in-flight modifier future is
-    /// canceled when the client disconnects and may run again after reconnect.
+    /// The modifier runs once per connection attempt, before the
+    /// [`Self::connect_timeout`] starts. An error ends the attempt and the runtime
+    /// retries after [`Self::reconnect_delay`]. Disconnecting drops an in-flight
+    /// modifier future without undoing completed side effects.
     pub fn request_modifier<M, Fut>(mut self, modifier: M) -> Self
     where
         M: Fn(Request<()>) -> Fut + Send + Sync + 'static,
@@ -281,14 +249,13 @@ impl WsIoClientBuilder {
         self
     }
 
-    /// Sets the WebSocket HTTP request path, normalized and validated with [`resolve_path`].
+    /// Sets the WebSocket HTTP request path, normalized with [`resolve_path`].
     ///
-    /// This controls the request URI path, not the namespace query value derived
-    /// from the input URL.
+    /// This does not change the namespace derived from the input URL.
     ///
     /// # Errors
     ///
-    /// Returns an error if the path contains unsupported characters or `.` or `..` segments.
+    /// Returns the [`resolve_path`] error for an invalid path.
     pub fn request_path(mut self, request_path: impl AsRef<str>) -> Result<Self> {
         self.connect_url.set_path(&resolve_path(request_path.as_ref())?);
 
@@ -305,9 +272,6 @@ impl WsIoClientBuilder {
     }
 
     /// Mutates the current Tungstenite WebSocket configuration in place.
-    ///
-    /// The closure `f` runs once synchronously with a mutable borrow of the configuration.
-    /// This preserves fields that the closure does not change.
     pub fn websocket_config_mut<F: FnOnce(&mut WebSocketConfig)>(mut self, f: F) -> Self {
         f(&mut self.config.websocket_config);
         self
@@ -315,15 +279,10 @@ impl WsIoClientBuilder {
 
     /// Registers the client-side init handler.
     ///
-    /// The handler runs once per server init packet accepted during session setup.
-    /// Its future is awaited within [`Self::init_handler_timeout`]. Missing payload
-    /// data is passed as `None`; returning `None` sends an init response without
-    /// payload data. Payload decoding, handler, or response encoding errors fail
-    /// session setup.
-    ///
-    /// The handler receives the session and the optional server init payload
-    /// decoded as `D`. An optional `R` result is encoded and sent as the client
-    /// init response.
+    /// The handler receives the server init payload decoded as `D` and returns the
+    /// init response payload; `None` means no payload on either side. It is awaited
+    /// within [`Self::init_handler_timeout`]. Payload decoding, handler, or response
+    /// encoding errors fail session setup.
     pub fn with_init_handler<H, Fut, D, R>(mut self, handler: H) -> Self
     where
         H: Fn(Arc<WsIoClientSession>, Option<D>) -> Fut + Send + Sync + 'static,

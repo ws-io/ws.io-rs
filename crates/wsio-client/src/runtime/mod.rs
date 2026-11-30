@@ -56,7 +56,6 @@ use crate::{
     session::WsIoClientSession,
 };
 
-// Structs
 #[repr(u8)]
 #[derive(Debug, Eq, IntoPrimitive, PartialEq, TryFromPrimitive)]
 enum RuntimeStatus {
@@ -65,7 +64,6 @@ enum RuntimeStatus {
     Stopping,
 }
 
-// Structs
 #[derive(Debug)]
 pub(crate) struct WsIoClientRuntime {
     cancel_token: ArcSwap<CancellationToken>,
@@ -109,9 +107,7 @@ impl WsIoClientRuntime {
         })
     }
 
-    // Private methods
     async fn connect_inner(self: &Arc<Self>) {
-        // Lock to prevent concurrent operation
         let _lifecycle_lock = self.lifecycle_lock.lock().await;
 
         match self.status.get() {
@@ -128,7 +124,6 @@ impl WsIoClientRuntime {
             RuntimeStatus::Stopping => unreachable!(),
         }
 
-        // Create new cancel token
         self.cancel_token.store(Arc::new(CancellationToken::new()));
 
         // Each explicit connect owns a queue; automatic reconnects reuse it.
@@ -190,7 +185,6 @@ impl WsIoClientRuntime {
     }
 
     async fn disconnect_inner(&self) {
-        // Lock to prevent concurrent operation
         let _lifecycle_lock = self.lifecycle_lock.lock().await;
 
         match self.status.get() {
@@ -209,7 +203,6 @@ impl WsIoClientRuntime {
 
         self.send_event_message_tx.store(None);
 
-        // Cancel token to abort all waiting operations (ongoing operations, connection loop task)
         self.cancel_token.load().cancel();
 
         // Drop the old receiver and its pending messages before another connect.
@@ -218,7 +211,6 @@ impl WsIoClientRuntime {
             let _ = send_event_message_task.await;
         }
 
-        // Await connection loop task termination
         if let Some(connection_loop_task) = self.connection_loop_task.lock().await.take() {
             let _ = connection_loop_task.await;
         }
@@ -230,7 +222,6 @@ impl WsIoClientRuntime {
     }
 
     async fn run_connection(self: &Arc<Self>) -> Result<()> {
-        // Connect to server
         #[cfg(feature = "tracing")]
         tracing::debug!(
             scheme = self.connect_url.scheme(),
@@ -286,7 +277,6 @@ impl WsIoClientRuntime {
         #[cfg(feature = "tracing")]
         tracing::debug!("WebSocket connection established");
 
-        // Create session and init
         let (session, mut message_rx, event_queue_rx) = WsIoClientSession::new(Arc::clone(self));
         session.init().await;
         session.start_event_dispatcher(event_queue_rx).await;
@@ -294,7 +284,6 @@ impl WsIoClientRuntime {
         // Publish the session before transport tasks can signal readiness.
         self.session.store(Some(Arc::clone(&session)));
 
-        // Create read and write tasks
         let (mut ws_stream_writer, mut ws_stream_reader) = ws_stream.split();
         let session_clone = Arc::clone(&session);
         let mut read_ws_stream_task = tokio::task::spawn(async move {
@@ -325,7 +314,7 @@ impl WsIoClientRuntime {
 
         let mut write_ws_stream_task = tokio::task::spawn(async move {
             while let Some(message) = message_rx.recv().await {
-                let message = (*message).clone();
+                let message = Arc::unwrap_or_clone(message);
                 let is_close = matches!(message, Message::Close(_));
                 if ws_stream_writer.send(message).await.is_err() {
                     #[cfg(feature = "tracing")]
@@ -351,7 +340,6 @@ impl WsIoClientRuntime {
             }
         };
 
-        // Wait for any of the tasks to finish or canceled
         select! {
             () = shutdown_requested => {
                 #[cfg(feature = "tracing")]
@@ -386,7 +374,6 @@ impl WsIoClientRuntime {
         Ok(())
     }
 
-    // Protected methods
     pub(crate) async fn connect(self: &Arc<Self>) {
         let runtime = Arc::clone(self);
         self.connect_completion
