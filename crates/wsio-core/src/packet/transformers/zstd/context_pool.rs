@@ -79,11 +79,9 @@ impl WsIoPacketZstdContextPool {
             |compressor| {
                 let payload_capacity = compress_bound(bytes.len()).max(bytes.len());
                 let mut output = header.allocate(payload_capacity)?;
-                {
-                    let mut cursor = Cursor::new(&mut output);
-                    cursor.set_position(COMPRESSION_FRAME_HEADER_SIZE as u64);
-                    compressor.compress_to_buffer(bytes, &mut cursor)?;
-                }
+                let mut cursor = Cursor::new(&mut output);
+                cursor.set_position(COMPRESSION_FRAME_HEADER_SIZE as u64);
+                compressor.compress_to_buffer(bytes, &mut cursor)?;
 
                 Ok(output)
             },

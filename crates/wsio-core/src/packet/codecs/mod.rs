@@ -8,21 +8,9 @@ use serde::{
     de::DeserializeOwned,
 };
 
-#[cfg(feature = "packet-codec-cbor")]
-mod cbor;
 pub mod custom;
-mod msgpack;
-#[cfg(feature = "packet-codec-postcard")]
-mod postcard;
 
-#[cfg(feature = "packet-codec-cbor")]
-use self::cbor::WsIoPacketCborCodec;
-#[cfg(feature = "packet-codec-postcard")]
-use self::postcard::WsIoPacketPostcardCodec;
-use self::{
-    custom::WsIoPacketCustomCodec,
-    msgpack::WsIoPacketMsgpackCodec,
-};
+use self::custom::WsIoPacketCustomCodec;
 use super::WsIoPacket;
 use crate::error::{
     WsIoCodecOperation,
@@ -30,11 +18,11 @@ use crate::error::{
     WsIoResult,
 };
 
-/// Initial buffer capacity for built-in codecs. The slack covers the array, packet type, option and
+/// The buffer's slack covers the array, packet type, option and
 /// length headers of msgpack, CBOR and postcard for payloads under 4 GiB.
 #[inline]
-fn encoded_packet_capacity(packet: &WsIoPacket) -> usize {
-    packet.key.as_ref().map_or(0, String::len) + packet.data.as_ref().map_or(0, Bytes::len) + 16
+fn encoded_packet_buffer(packet: &WsIoPacket) -> Vec<u8> {
+    Vec::with_capacity(packet.key.as_ref().map_or(0, String::len) + packet.data.as_ref().map_or(0, Bytes::len) + 16)
 }
 
 #[derive(Debug, Clone)]
@@ -55,24 +43,34 @@ pub enum WsIoPacketCodec {
 impl WsIoPacketCodec {
     /// Msgpack and postcard payloads share `bytes`' allocation instead of being copied.
     pub fn decode(&self, bytes: &Bytes) -> WsIoResult<WsIoPacket> {
-        match self {
+        let inner = match self {
             #[cfg(feature = "packet-codec-cbor")]
-            Self::Cbor => WsIoPacketCborCodec::decode(bytes),
-            Self::Custom(codec) => codec
-                .decode(bytes)
-                .map_err(WsIoError::codec(WsIoCodecOperation::Decode)),
-            Self::Msgpack => WsIoPacketMsgpackCodec::decode(bytes),
+            Self::Cbor => {
+                let inner =
+                    ciborium::from_reader(bytes.as_ref()).map_err(WsIoError::codec(WsIoCodecOperation::Decode))?;
 
+                return WsIoPacket::from_inner(inner);
+            },
+            Self::Custom(codec) => {
+                return codec
+                    .decode(bytes)
+                    .map_err(WsIoError::codec(WsIoCodecOperation::Decode));
+            },
+            Self::Msgpack => rmp_serde::from_slice(bytes).map_err(WsIoError::codec(WsIoCodecOperation::Decode))?,
             #[cfg(feature = "packet-codec-postcard")]
-            Self::Postcard => WsIoPacketPostcardCodec::decode(bytes),
-        }
+            Self::Postcard => postcard::from_bytes(bytes).map_err(WsIoError::codec(WsIoCodecOperation::Decode))?,
+        };
+
+        WsIoPacket::from_borrowed_inner(inner, bytes)
     }
 
+    /// For recursive payload types, bound nesting during deserialization. A transport byte
+    /// limit alone cannot bound the stack space used to construct or drop `D`.
     #[inline]
     pub fn decode_data<D: DeserializeOwned>(&self, bytes: &[u8]) -> WsIoResult<D> {
         match self {
             #[cfg(feature = "packet-codec-cbor")]
-            Self::Cbor => WsIoPacketCborCodec::decode_data(bytes),
+            Self::Cbor => ciborium::from_reader(bytes).map_err(WsIoError::codec(WsIoCodecOperation::DecodeData)),
             Self::Custom(codec) => {
                 let mut deserializer = codec
                     .decode_data(bytes)
@@ -80,40 +78,61 @@ impl WsIoPacketCodec {
 
                 deserialize(&mut *deserializer).map_err(WsIoError::codec(WsIoCodecOperation::DecodeData))
             },
-            Self::Msgpack => WsIoPacketMsgpackCodec::decode_data(bytes),
-
+            Self::Msgpack => rmp_serde::from_slice(bytes).map_err(WsIoError::codec(WsIoCodecOperation::DecodeData)),
             #[cfg(feature = "packet-codec-postcard")]
-            Self::Postcard => WsIoPacketPostcardCodec::decode_data(bytes),
+            Self::Postcard => postcard::from_bytes(bytes).map_err(WsIoError::codec(WsIoCodecOperation::DecodeData)),
         }
     }
 
     pub fn encode(&self, packet: &WsIoPacket) -> WsIoResult<Bytes> {
-        match self {
+        let inner = packet.to_inner_ref();
+        let buffer = match self {
             #[cfg(feature = "packet-codec-cbor")]
-            Self::Cbor => WsIoPacketCborCodec::encode(packet),
-            Self::Custom(codec) => codec
-                .encode(packet)
-                .map_err(WsIoError::codec(WsIoCodecOperation::Encode)),
-            Self::Msgpack => WsIoPacketMsgpackCodec::encode(packet),
+            Self::Cbor => {
+                let mut buffer = encoded_packet_buffer(packet);
+                ciborium::into_writer(&inner, &mut buffer).map_err(WsIoError::codec(WsIoCodecOperation::Encode))?;
+                buffer
+            },
+            Self::Custom(codec) => {
+                return codec
+                    .encode(packet)
+                    .map_err(WsIoError::codec(WsIoCodecOperation::Encode));
+            },
+            Self::Msgpack => {
+                let mut buffer = encoded_packet_buffer(packet);
+                rmp_serde::encode::write_named(&mut buffer, &inner)
+                    .map_err(WsIoError::codec(WsIoCodecOperation::Encode))?;
 
+                buffer
+            },
             #[cfg(feature = "packet-codec-postcard")]
-            Self::Postcard => WsIoPacketPostcardCodec::encode(packet),
-        }
+            Self::Postcard => postcard::to_extend(&inner, encoded_packet_buffer(packet))
+                .map_err(WsIoError::codec(WsIoCodecOperation::Encode))?,
+        };
+
+        Ok(buffer.into())
     }
 
     #[inline]
     pub fn encode_data<D: Serialize>(&self, data: &D) -> WsIoResult<Bytes> {
-        match self {
+        let buffer = match self {
             #[cfg(feature = "packet-codec-cbor")]
-            Self::Cbor => WsIoPacketCborCodec::encode_data(data),
-            Self::Custom(codec) => codec
-                .encode_data(data)
-                .map_err(WsIoError::codec(WsIoCodecOperation::EncodeData)),
-            Self::Msgpack => WsIoPacketMsgpackCodec::encode_data(data),
-
+            Self::Cbor => {
+                let mut buffer = Vec::new();
+                ciborium::into_writer(data, &mut buffer).map_err(WsIoError::codec(WsIoCodecOperation::EncodeData))?;
+                buffer
+            },
+            Self::Custom(codec) => {
+                return codec
+                    .encode_data(data)
+                    .map_err(WsIoError::codec(WsIoCodecOperation::EncodeData));
+            },
+            Self::Msgpack => rmp_serde::to_vec_named(data).map_err(WsIoError::codec(WsIoCodecOperation::EncodeData))?,
             #[cfg(feature = "packet-codec-postcard")]
-            Self::Postcard => WsIoPacketPostcardCodec::encode_data(data),
-        }
+            Self::Postcard => postcard::to_allocvec(data).map_err(WsIoError::codec(WsIoCodecOperation::EncodeData))?,
+        };
+
+        Ok(buffer.into())
     }
 }
 

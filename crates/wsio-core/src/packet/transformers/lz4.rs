@@ -1,7 +1,5 @@
-use bytes::Bytes;
 use lz4_flex::block::{
     compress_into,
-    decompress_into,
     get_maximum_output_size,
 };
 
@@ -66,15 +64,9 @@ pub(super) fn compress_frame(bytes: &[u8], header: WsIoPacketCompressionFrameHea
     Ok(output)
 }
 
-pub(super) fn decompress(payload: &[u8], original_length: usize) -> anyhow::Result<Bytes> {
-    let mut output = vec![0; original_length];
-    let decoded_length = decompress_into(payload, &mut output)?;
-    output.truncate(decoded_length);
-    Ok(output.into())
-}
-
 #[cfg(test)]
 mod tests {
+    use bytes::Bytes;
     use futures_util::FutureExt;
 
     use super::{

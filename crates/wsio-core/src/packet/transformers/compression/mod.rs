@@ -84,7 +84,7 @@ impl WsIoPacketCompressionBackend {
     fn decompress(&self, payload: &[u8], original_length: usize) -> anyhow::Result<Bytes> {
         match self {
             #[cfg(feature = "packet-transformer-lz4")]
-            Self::Lz4 => lz4::decompress(payload, original_length),
+            Self::Lz4 => Ok(lz4_flex::block::decompress(payload, original_length)?.into()),
             #[cfg(feature = "packet-transformer-zstd")]
             Self::Zstd(context_pool) => context_pool.decompress(payload, original_length),
         }
@@ -123,15 +123,13 @@ impl WsIoPacketCompressionTransformer {
     }
 
     pub(super) fn debug_name(&self) -> &'static str {
-        match &self.0.backend {
-            #[cfg(feature = "packet-transformer-lz4")]
-            WsIoPacketCompressionBackend::Lz4 => "WsIoPacketTransformer::Lz4(<config>)",
-            #[cfg(feature = "packet-transformer-zstd")]
-            WsIoPacketCompressionBackend::Zstd(_) => "WsIoPacketTransformer::Zstd(<config>)",
+        match self.0.backend.algorithm() {
+            WsIoPacketCompressionAlgorithm::Lz4 => "WsIoPacketTransformer::Lz4(<config>)",
+            WsIoPacketCompressionAlgorithm::Zstd => "WsIoPacketTransformer::Zstd(<config>)",
         }
     }
 
-    pub(super) async fn decode(&self, mut bytes: Bytes) -> WsIoResult<Bytes> {
+    pub(super) async fn decode(&self, bytes: Bytes) -> WsIoResult<Bytes> {
         let header = WsIoPacketCompressionFrameHeader::decode(&bytes).map_err(decode_error)?;
         if header.algorithm != self.0.backend.algorithm() {
             return Err(decode_error(anyhow!("invalid compression transformer algorithm")));
@@ -139,7 +137,7 @@ impl WsIoPacketCompressionTransformer {
 
         let original_length = usize::try_from(header.original_length).map_err(decode_error)?;
         self.check_size_limit(original_length)?;
-        let payload = bytes.split_off(COMPRESSION_FRAME_HEADER_SIZE);
+        let payload = bytes.slice(COMPRESSION_FRAME_HEADER_SIZE..);
         drop(bytes);
 
         if !header.compressed {
@@ -214,9 +212,8 @@ impl WsIoPacketCompressionTransformer {
             let permit = self.acquire_blocking_permit().await?;
             let state = Arc::clone(&self.0);
             return tokio::task::spawn_blocking(move || {
-                let result = operation(&state.backend);
-                drop(permit);
-                result
+                let _permit = permit;
+                operation(&state.backend)
             })
             .await?;
         }

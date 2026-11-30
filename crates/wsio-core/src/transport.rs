@@ -179,34 +179,32 @@ pub async fn shutdown_websocket_stream_tasks(
     mut write_task: tokio::task::JoinHandle<()>,
     shutdown_timeout: Duration,
 ) {
-    // Tracks completion so a handle that already returned is never polled again.
+    // The writer may already have been joined when the reader times out.
     let mut write_done = false;
-    let mut read_done = false;
-    let graceful_shutdown = timeout(shutdown_timeout, async {
+    if timeout(shutdown_timeout, async {
         let _ = (&mut write_task).await;
         write_done = true;
         let _ = (&mut read_task).await;
-        read_done = true;
     })
-    .await;
-
-    if graceful_shutdown.is_err() {
-        #[cfg(feature = "tracing")]
-        tracing::warn!(
-            timeout_ms = u64::try_from(shutdown_timeout.as_millis()).unwrap_or(u64::MAX),
-            "graceful WebSocket shutdown timed out; aborting tasks"
-        );
+    .await
+    .is_ok()
+    {
+        return;
     }
+
+    #[cfg(feature = "tracing")]
+    tracing::warn!(
+        timeout_ms = u64::try_from(shutdown_timeout.as_millis()).unwrap_or(u64::MAX),
+        "graceful WebSocket shutdown timed out; aborting tasks"
+    );
 
     if !write_done {
         write_task.abort();
         let _ = write_task.await;
     }
 
-    if !read_done {
-        read_task.abort();
-        let _ = read_task.await;
-    }
+    read_task.abort();
+    let _ = read_task.await;
 }
 
 /// A received event queued for dispatch with its [`PendingEventBudget`] charge.

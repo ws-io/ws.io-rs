@@ -15,9 +15,7 @@ const COMPRESSION_ALGORITHM_SHIFT: u8 = 1;
 const COMPRESSED_FLAG_MASK: u8 = 1;
 const COMPRESSION_FRAME_VERSION: u8 = 1;
 const COMPRESSION_FRAME_VERSION_SHIFT: u8 = 5;
-const ORIGINAL_LENGTH_OFFSET: usize = size_of::<u8>();
-const ORIGINAL_LENGTH_SIZE: usize = size_of::<u32>();
-pub(in super::super) const COMPRESSION_FRAME_HEADER_SIZE: usize = ORIGINAL_LENGTH_OFFSET + ORIGINAL_LENGTH_SIZE;
+pub(in super::super) const COMPRESSION_FRAME_HEADER_SIZE: usize = size_of::<u8>() + size_of::<u32>();
 
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,12 +56,6 @@ impl WsIoPacketCompressionFrameHeader {
             .ok_or_else(|| anyhow!("ws.io compression frame size overflow"))?;
 
         let mut output = Vec::with_capacity(capacity);
-        self.append_to(&mut output);
-        Ok(output)
-    }
-
-    #[inline]
-    fn append_to(self, output: &mut Vec<u8>) {
         output.push(
             (COMPRESSION_FRAME_VERSION << COMPRESSION_FRAME_VERSION_SHIFT)
                 | ((self.algorithm as u8) << COMPRESSION_ALGORITHM_SHIFT)
@@ -71,16 +63,15 @@ impl WsIoPacketCompressionFrameHeader {
         );
 
         output.extend_from_slice(&self.original_length.to_be_bytes());
+        Ok(output)
     }
 
     #[inline]
     pub(super) fn decode(bytes: &[u8]) -> anyhow::Result<Self> {
-        ensure!(
-            bytes.len() >= COMPRESSION_FRAME_HEADER_SIZE,
-            "ws.io compression frame is too short"
-        );
+        let Some(&[descriptor, original_length @ ..]) = bytes.first_chunk::<COMPRESSION_FRAME_HEADER_SIZE>() else {
+            bail!("ws.io compression frame is too short");
+        };
 
-        let descriptor = bytes[0];
         ensure!(
             descriptor >> COMPRESSION_FRAME_VERSION_SHIFT == COMPRESSION_FRAME_VERSION,
             "unsupported ws.io compression frame version"
@@ -92,16 +83,10 @@ impl WsIoPacketCompressionFrameHeader {
             algorithm => bail!("unsupported ws.io compression algorithm: {algorithm}"),
         };
 
-        let original_length = u32::from_be_bytes(
-            bytes[ORIGINAL_LENGTH_OFFSET..ORIGINAL_LENGTH_OFFSET + ORIGINAL_LENGTH_SIZE]
-                .try_into()
-                .map_err(|_| anyhow!("invalid ws.io compression frame length"))?,
-        );
-
         Ok(Self {
             algorithm,
             compressed: descriptor & COMPRESSED_FLAG_MASK != 0,
-            original_length,
+            original_length: u32::from_be_bytes(original_length),
         })
     }
 
