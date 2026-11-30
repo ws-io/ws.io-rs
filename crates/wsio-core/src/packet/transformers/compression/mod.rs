@@ -7,7 +7,10 @@ use anyhow::{
     anyhow,
     ensure,
 };
-use bytes::Bytes;
+use bytes::{
+    Buf,
+    Bytes,
+};
 use tokio::{
     runtime::Handle,
     sync::{
@@ -77,10 +80,10 @@ impl WsIoPacketCompressionBackend {
         }
     }
 
-    fn decompress(&self, payload: &[u8], original_length: usize) -> anyhow::Result<Bytes> {
+    fn decompress(&self, payload: &[u8], original_length: usize) -> anyhow::Result<Vec<u8>> {
         match self {
             #[cfg(feature = "packet-transformer-lz4")]
-            Self::Lz4 => Ok(lz4_flex::block::decompress(payload, original_length)?.into()),
+            Self::Lz4 => Ok(lz4_flex::block::decompress(payload, original_length)?),
             #[cfg(feature = "packet-transformer-zstd")]
             Self::Zstd(context_pool) => context_pool.decompress(payload, original_length),
         }
@@ -95,7 +98,8 @@ struct WsIoPacketCompressionState {
     max_decompressed_size: usize,
 }
 
-#[derive(Clone)]
+#[derive(Clone, derive_more::Debug)]
+#[debug("WsIoPacketTransformer::{:?}(<config>)", _0.backend.algorithm())]
 pub(super) struct WsIoPacketCompressionTransformer(Arc<WsIoPacketCompressionState>);
 
 impl WsIoPacketCompressionTransformer {
@@ -121,14 +125,7 @@ impl WsIoPacketCompressionTransformer {
             .expect("compression semaphore is never closed")
     }
 
-    pub(super) fn debug_name(&self) -> &'static str {
-        match self.0.backend.algorithm() {
-            WsIoPacketCompressionAlgorithm::Lz4 => "WsIoPacketTransformer::Lz4(<config>)",
-            WsIoPacketCompressionAlgorithm::Zstd => "WsIoPacketTransformer::Zstd(<config>)",
-        }
-    }
-
-    pub(super) async fn decode(&self, bytes: Bytes) -> WsIoResult<Bytes> {
+    pub(super) async fn decode(&self, mut bytes: Bytes) -> WsIoResult<Bytes> {
         let header = WsIoPacketCompressionFrameHeader::decode(&bytes).map_err(decode_error)?;
         if header.algorithm != self.0.backend.algorithm() {
             return Err(decode_error(anyhow!("invalid compression transformer algorithm")));
@@ -136,27 +133,30 @@ impl WsIoPacketCompressionTransformer {
 
         let original_length = header.original_length as usize;
         self.check_size_limit(original_length)?;
-        let payload = bytes.slice(COMPRESSION_FRAME_HEADER_SIZE..);
-        drop(bytes);
+        bytes.advance(COMPRESSION_FRAME_HEADER_SIZE);
+        if bytes.is_empty() {
+            // Advancing to the end still retains the original allocation.
+            bytes.clear();
+        }
 
         if !header.compressed {
-            if payload.len() != original_length {
+            if bytes.len() != original_length {
                 return Err(decode_error(anyhow!(
                     "invalid raw compression transformer payload length"
                 )));
             }
 
-            return Ok(payload);
+            return Ok(bytes);
         }
 
-        self.process(payload.len().max(original_length), move |backend| {
-            let output = backend.decompress(&payload, original_length)?;
+        self.process(bytes.len().max(original_length), move |backend| {
+            let output = backend.decompress(&bytes, original_length)?;
             ensure!(
                 output.len() == original_length,
                 "compression transformer decoded length does not match the frame"
             );
 
-            Ok(output)
+            Ok(output.into())
         })
         .await
         .map_err(decode_error)
@@ -328,6 +328,7 @@ mod tests {
                 })
             },
         ];
+
         for compression_threshold in [0, usize::MAX] {
             for transformer in backends {
                 for limit in [0, 128] {

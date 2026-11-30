@@ -1,13 +1,7 @@
-use std::{
-    fmt,
-    fmt::{
-        Debug as FmtDebug,
-        Formatter,
-    },
-    sync::Arc,
-};
+use std::sync::Arc;
 
 use bytes::Bytes;
+use derive_more::Debug;
 
 #[cfg(any(feature = "packet-transformer-lz4", feature = "packet-transformer-zstd"))]
 mod compression;
@@ -30,13 +24,16 @@ use crate::error::{
     WsIoTransformerOperation,
 };
 
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 enum WsIoPacketTransformerKind {
     #[default]
+    #[debug("WsIoPacketTransformer::Noop")]
     Noop,
 
     #[cfg(any(feature = "packet-transformer-lz4", feature = "packet-transformer-zstd"))]
+    #[debug("{_0:?}")]
     Compression(WsIoPacketCompressionTransformer),
+    #[debug("WsIoPacketTransformer::Custom(<transformer>)")]
     Custom(Arc<dyn WsIoPacketCustomTransformer>),
 }
 
@@ -46,21 +43,10 @@ enum WsIoPacketTransformerKind {
 /// `blocking_threshold` runs on the blocking pool, with `available_parallelism` slots shared by
 /// clones. Submitted work continues if the caller drops the future. Encoding measures the input
 /// length, and decoding measures the larger of the payload and original lengths.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
+#[debug("{kind:?}")]
 pub struct WsIoPacketTransformer {
     kind: WsIoPacketTransformerKind,
-}
-
-impl FmtDebug for WsIoPacketTransformer {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        match &self.kind {
-            WsIoPacketTransformerKind::Noop => f.write_str("WsIoPacketTransformer::Noop"),
-
-            #[cfg(any(feature = "packet-transformer-lz4", feature = "packet-transformer-zstd"))]
-            WsIoPacketTransformerKind::Compression(transformer) => f.write_str(transformer.debug_name()),
-            WsIoPacketTransformerKind::Custom(_) => f.write_str("WsIoPacketTransformer::Custom(<transformer>)"),
-        }
-    }
 }
 
 impl WsIoPacketTransformer {

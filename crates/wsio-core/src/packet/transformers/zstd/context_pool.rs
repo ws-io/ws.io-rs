@@ -3,7 +3,6 @@ use std::{
     thread,
 };
 
-use bytes::Bytes;
 use zstd::{
     bulk::{
         Compressor,
@@ -88,11 +87,11 @@ impl WsIoPacketZstdContextPool {
     }
 
     #[inline]
-    pub(in super::super) fn decompress(&self, payload: &[u8], original_length: usize) -> anyhow::Result<Bytes> {
+    pub(in super::super) fn decompress(&self, payload: &[u8], original_length: usize) -> anyhow::Result<Vec<u8>> {
         self.decompressors.with_context(
             self.max_contexts,
             || Ok(Decompressor::new()?),
-            |decompressor| Ok(decompressor.decompress(payload, original_length)?.into()),
+            |decompressor| Ok(decompressor.decompress(payload, original_length)?),
         )
     }
 }
@@ -147,6 +146,7 @@ mod tests {
                         cache.contexts.try_lock().is_some(),
                         "operation must not hold the cache lock"
                     );
+
                     cache.with_context(
                         1,
                         || Ok(2),
@@ -177,11 +177,13 @@ mod tests {
                 creations.set(creations.get() + 1);
                 Ok(())
             };
+
             cache
                 .with_context(max_contexts, create, |()| {
                     cache.with_context(max_contexts, create, |()| Ok(()))
                 })
                 .unwrap();
+
             assert_eq!(creations.get(), 2 - max_contexts);
         }
     }
