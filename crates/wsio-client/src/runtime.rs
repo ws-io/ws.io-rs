@@ -15,10 +15,7 @@ use arc_swap::{
     ArcSwapOption,
 };
 use futures_util::StreamExt;
-use serde::{
-    Serialize,
-    de::DeserializeOwned,
-};
+use serde::Serialize;
 use tokio::{
     select,
     sync::Notify,
@@ -94,17 +91,20 @@ impl WsIoClientRun {
     }
 }
 
-#[derive(Debug)]
+#[derive(derive_more::Debug)]
 pub(crate) struct WsIoClientRuntime {
     pub(crate) current_run: ArcSwap<WsIoClientRun>,
     pub(crate) config: WsIoClientConfig,
+    #[debug("{:?}", connect_url.origin().ascii_serialization())]
     connect_url: Url,
     connect_completion: Arc<WsIoLifecycleCompletionSlot>,
     pub(crate) event_registry: WsIoEventRegistry<WsIoClientSession>,
     lifecycle_lock: tokio::sync::Mutex<Option<LifecycleTasks>>,
     send_event_message_tx: ArcSwapOption<tokio::sync::mpsc::Sender<Message>>,
+    // The session holds this runtime, so formatting it here would recurse.
+    #[debug("{:?}", session.load().as_ref().map(|_| "<session>"))]
     session: ArcSwapOption<WsIoClientSession>,
-    pub(crate) wake_send_event_message_task_notify: Notify,
+    pub(crate) session_ready: Notify,
 }
 
 impl TaskSpawner for WsIoClientRuntime {
@@ -125,7 +125,7 @@ impl WsIoClientRuntime {
             lifecycle_lock: tokio::sync::Mutex::new(None),
             send_event_message_tx: ArcSwapOption::new(None),
             session: ArcSwapOption::new(None),
-            wake_send_event_message_task_notify: Notify::new(),
+            session_ready: Notify::new(),
         })
     }
 
@@ -145,81 +145,72 @@ impl WsIoClientRuntime {
         self.current_run.store(Arc::clone(&run));
 
         // Each explicit connect owns a queue; automatic reconnects reuse it.
-        let (send_event_message_tx, mut send_event_message_rx) =
-            tokio::sync::mpsc::channel::<Message>(self.config.channel_capacity);
-
-        let runtime = Arc::clone(self);
-        let send_event_message = tokio::task::spawn(async move {
-            while let Some(message) = send_event_message_rx.recv().await {
-                #[cfg(feature = "tracing")]
-                tracing::trace!("dequeued client event message for delivery");
-                loop {
-                    // `load_full`: an arc-swap guard should not be held across this possibly long await.
-                    if let Some(session) = runtime.session.load_full()
-                        && session.emit_event_message(message.clone()).await.is_ok()
-                    {
-                        break;
-                    }
-
-                    let notified = runtime.wake_send_event_message_task_notify.notified();
-                    if let Some(session) = runtime.session.load_full()
-                        && session.emit_event_message(message.clone()).await.is_ok()
-                    {
-                        break;
-                    }
-
-                    notified.await;
-                }
-            }
-        });
-
-        self.send_event_message_tx.store(Some(Arc::new(send_event_message_tx)));
+        let (tx, rx) = tokio::sync::mpsc::channel(self.config.channel_capacity);
+        let send_event_message = tokio::task::spawn(Arc::clone(self).forward_events(rx));
+        self.send_event_message_tx.store(Some(Arc::new(tx)));
 
         // Publish the queue before starting connections and their ready callbacks.
-        let runtime = Arc::clone(self);
-        let connection_loop = tokio::task::spawn(async move {
-            // Owned by this connect() so a later connect() starts without backoff.
-            let mut failures = 0_u32;
-            while !run.cancel_token.is_cancelled() {
-                match runtime.run_connection(&run.cancel_token).await {
-                    Ok(true) => failures = 0,
-                    Ok(false) => failures = failures.saturating_add(1),
-                    Err(_err) => {
-                        #[cfg(feature = "tracing")]
-                        tracing::debug!(
-                            error = &_err as &(dyn std::error::Error + 'static),
-                            "client connection attempt failed"
-                        );
-
-                        failures = failures.saturating_add(1);
-                    },
-                }
-
-                let delay = reconnect_delay(
-                    runtime.config.reconnect_delay,
-                    runtime.config.max_reconnect_delay,
-                    failures,
-                );
-
-                #[cfg(feature = "tracing")]
-                tracing::trace!(
-                    reconnect_delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
-                    failures,
-                    "waiting before reconnect"
-                );
-
-                select! {
-                    biased;
-                    () = run.cancel_token.cancelled() => break,
-                    () = sleep(delay) => {},
-                }
-            }
-        });
-
         *lifecycle_tasks = Some(LifecycleTasks {
-            connection_loop,
+            connection_loop: tokio::task::spawn(Arc::clone(self).connection_loop(run)),
             send_event_message,
         });
+    }
+
+    async fn forward_events(self: Arc<Self>, mut messages: tokio::sync::mpsc::Receiver<Message>) {
+        while let Some(message) = messages.recv().await {
+            #[cfg(feature = "tracing")]
+            tracing::trace!("dequeued client event message for delivery");
+            loop {
+                // Register before checking readiness so a concurrent notify_waiters is retained.
+                let notified = self.session_ready.notified();
+                if let Some(session) = self.session.load_full()
+                    && session.emit_event_message(&message).await
+                {
+                    break;
+                }
+
+                notified.await;
+            }
+        }
+    }
+
+    async fn connection_loop(self: Arc<Self>, run: Arc<WsIoClientRun>) {
+        let mut failures = 0_u32;
+        while !run.cancel_token.is_cancelled() {
+            #[cfg_attr(
+                not(feature = "tracing"),
+                expect(
+                    clippy::unnecessary_lazy_evaluations,
+                    reason = "the closure logs the error with tracing"
+                )
+            )]
+            let reached_ready = self.run_connection(&run).await.unwrap_or_else(|_err| {
+                #[cfg(feature = "tracing")]
+                tracing::debug!(
+                    error = &_err as &(dyn std::error::Error + 'static),
+                    "client connection attempt failed"
+                );
+
+                false
+            });
+
+            failures = if reached_ready { 0 } else { failures.saturating_add(1) };
+
+            let delay = reconnect_delay(self.config.reconnect_delay, self.config.max_reconnect_delay, failures);
+
+            #[cfg(feature = "tracing")]
+            tracing::trace!(
+                reconnect_delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+                failures,
+                "waiting before reconnect"
+            );
+
+            select! {
+                biased;
+                () = run.cancel_token.cancelled() => break,
+                () = sleep(delay) => {},
+            }
+        }
     }
 
     async fn disconnect_inner(&self, run: &Arc<WsIoClientRun>) {
@@ -254,7 +245,9 @@ impl WsIoClientRuntime {
     }
 
     /// Returns whether the session became ready.
-    async fn run_connection(self: &Arc<Self>, cancel_token: &CancellationToken) -> WsIoResult<bool> {
+    async fn run_connection(self: &Arc<Self>, run: &Arc<WsIoClientRun>) -> WsIoResult<bool> {
+        let cancel_token = &run.cancel_token;
+
         #[cfg(feature = "tracing")]
         tracing::debug!(
             scheme = self.connect_url.scheme(),
@@ -292,24 +285,23 @@ impl WsIoClientRuntime {
 
         let websocket_handshake = connect_async_with_config(request, Some(self.config.websocket_config), false);
         let connection_attempt = async {
-            if let Some(connect_timeout) = self.config.connect_timeout {
-                let Ok(result) = timeout(connect_timeout, websocket_handshake).await else {
+            let result = match self.config.connect_timeout {
+                Some(duration) => timeout(duration, websocket_handshake).await.map_err(|_| {
                     #[cfg(feature = "tracing")]
                     tracing::warn!(
-                        timeout_ms = u64::try_from(connect_timeout.as_millis()).unwrap_or(u64::MAX),
+                        timeout_ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX),
                         "WebSocket connection timed out"
                     );
 
-                    return Err(WsIoError::Timeout {
+                    WsIoError::Timeout {
                         operation: "WebSocket connection",
-                        timeout: connect_timeout,
-                    });
-                };
+                        timeout: duration,
+                    }
+                })?,
+                None => websocket_handshake.await,
+            };
 
-                Ok(result?)
-            } else {
-                Ok(websocket_handshake.await?)
-            }
+            result.map_err(WsIoError::from)
         };
 
         let (ws_stream, _) = select! {
@@ -321,7 +313,7 @@ impl WsIoClientRuntime {
         #[cfg(feature = "tracing")]
         tracing::debug!("WebSocket connection established");
 
-        let (session, message_rx, event_queue_rx) = WsIoClientSession::new(Arc::clone(self));
+        let (session, message_rx, event_queue_rx) = WsIoClientSession::new(Arc::clone(self), Arc::clone(run));
         session.init();
         session.start_event_dispatcher(event_queue_rx);
 
@@ -335,27 +327,25 @@ impl WsIoClientRuntime {
         let read_ws_stream_task = tokio::task::spawn(async move {
             let _cancel_on_read_exit = cancel_on_read_exit;
             while let Some(message) = ws_stream_reader.next().await {
-                if match message {
-                    Ok(Message::Binary(bytes)) => session_clone.handle_incoming_packet(bytes).await,
+                let packet_handling_failed = match message {
+                    Ok(Message::Binary(bytes)) => session_clone.handle_incoming_packet(bytes).await.is_err(),
+                    Ok(Message::Text(_)) => true,
                     // Keep reading: the next read flushes tungstenite's Close reply, and the stream
                     // ends once the handshake completes.
                     Ok(Message::Close(_)) => {
                         #[cfg(feature = "tracing")]
                         tracing::debug!("WebSocket read task received close frame");
-                        Ok(())
+                        continue;
                     },
                     Err(_err) => {
                         #[cfg(feature = "tracing")]
                         tracing::debug!(error = %_err, "WebSocket read task failed");
                         break;
                     },
-                    Ok(Message::Text(_)) => Err(WsIoError::Protocol(
-                        "text WebSocket frames are not supported".to_owned(),
-                    )),
-                    _ => Ok(()),
-                }
-                .is_err()
-                {
+                    _ => continue,
+                };
+
+                if packet_handling_failed {
                     #[cfg(feature = "tracing")]
                     tracing::debug!("WebSocket read task stopped after packet handling error");
                     break;
@@ -427,8 +417,7 @@ impl WsIoClientRuntime {
                 let packet = WsIoPacket::from_event_data(event, data, &self.config.packet_codec)?;
                 let message = self.encode_packet_to_message(&packet).await?;
 
-                send_event_message_tx.send(message).await.map_err(|_| disconnected())?;
-                Ok::<(), WsIoError>(())
+                send_event_message_tx.send(message).await.map_err(|_| disconnected())
             } => result?,
         }
 
@@ -451,26 +440,6 @@ impl WsIoClientRuntime {
     #[inline]
     pub(crate) fn is_session_ready(&self) -> bool {
         self.session.load().as_ref().is_some_and(|session| session.is_ready())
-    }
-
-    #[inline]
-    pub(crate) fn off(&self, event: &str) {
-        self.event_registry.off(event);
-    }
-
-    #[inline]
-    pub(crate) fn off_by_handler_id(&self, event: &str, handler_id: u32) {
-        self.event_registry.off_by_handler_id(event, handler_id);
-    }
-
-    #[inline]
-    pub(crate) fn on<H, Fut, D>(&self, event: &str, handler: H) -> u32
-    where
-        H: Fn(Arc<WsIoClientSession>, Arc<D>) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
-        D: DeserializeOwned + Send + Sync + 'static,
-    {
-        self.event_registry.on(event, handler)
     }
 }
 

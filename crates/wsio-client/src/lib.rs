@@ -5,7 +5,6 @@ use serde::{
     de::DeserializeOwned,
 };
 use tokio_util::sync::CancellationToken;
-use url::Url;
 pub use wsio_core as core;
 
 pub mod builder;
@@ -19,10 +18,7 @@ mod test_support;
 use self::{
     builder::WsIoClientBuilder,
     core::{
-        error::{
-            WsIoError,
-            WsIoResult,
-        },
+        error::WsIoResult,
         traits::task::spawner::TaskSpawner,
     },
     runtime::WsIoClientRuntime,
@@ -42,24 +38,7 @@ impl WsIoClient {
     /// Returns an error if `url` cannot be parsed, its scheme is not `ws` or `wss`,
     /// its scheme is `wss` without an enabled TLS feature, or its namespace path is invalid.
     pub fn builder(url: impl AsRef<str>) -> WsIoResult<WsIoClientBuilder> {
-        let url = Url::parse(url.as_ref()).map_err(|err| WsIoError::InvalidConfig {
-            message: "Invalid URL".to_owned(),
-            source: Some(err.into()),
-        })?;
-
-        if url.scheme() == "wss"
-            && !cfg!(any(
-                feature = "tls-native",
-                feature = "tls-rustls-native",
-                feature = "tls-rustls-webpki",
-            ))
-        {
-            return Err(WsIoError::invalid_config(
-                "TLS is required for wss:// URLs, but no TLS feature is enabled",
-            ));
-        }
-
-        WsIoClientBuilder::new(url)
+        WsIoClientBuilder::new(url.as_ref())
     }
 
     /// [`Self::connect`] on a stopped client starts a new token, which [`Self::disconnect`]
@@ -97,12 +76,12 @@ impl WsIoClient {
 
     #[inline]
     pub fn off(&self, event: impl AsRef<str>) {
-        self.0.off(event.as_ref());
+        self.0.event_registry.off(event.as_ref());
     }
 
     #[inline]
     pub fn off_by_handler_id(&self, event: impl AsRef<str>, handler_id: u32) {
-        self.0.off_by_handler_id(event.as_ref(), handler_id);
+        self.0.event_registry.off_by_handler_id(event.as_ref(), handler_id);
     }
 
     /// Registers an event handler and returns its ID.
@@ -117,7 +96,7 @@ impl WsIoClient {
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
         D: DeserializeOwned + Send + Sync + 'static,
     {
-        self.0.on(event.as_ref(), handler)
+        self.0.event_registry.on(event.as_ref(), handler)
     }
 
     /// Dropped once [`Self::disconnect`] cancels the current [`Self::cancel_token`]; cancelling a

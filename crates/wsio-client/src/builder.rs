@@ -11,7 +11,10 @@ use tokio_tungstenite::tungstenite::{
     http::Request,
     protocol::WebSocketConfig,
 };
-use url::Url;
+use url::{
+    Url,
+    form_urlencoded,
+};
 
 use crate::{
     WsIoClient,
@@ -42,34 +45,44 @@ use crate::{
 /// unfinished callback work without rolling back completed side effects.
 ///
 /// `Duration` timeouts cannot be disabled; only [`Self::connect_timeout`] accepts `None`.
-#[derive(Debug)]
+#[derive(derive_more::Debug)]
 #[must_use]
 pub struct WsIoClientBuilder {
     config: WsIoClientConfig,
+    #[debug("{:?}", connect_url.origin().ascii_serialization())]
     connect_url: Url,
 }
 
 impl WsIoClientBuilder {
-    pub(crate) fn new(mut url: Url) -> WsIoResult<Self> {
-        if !matches!(url.scheme(), "ws" | "wss") {
-            return Err(WsIoError::invalid_config(format!(
-                "Invalid URL scheme: {}",
-                url.scheme()
-            )));
+    pub(crate) fn new(url: &str) -> WsIoResult<Self> {
+        let mut url = Url::parse(url).map_err(|err| WsIoError::InvalidConfig {
+            message: "Invalid URL".to_owned(),
+            source: Some(err.into()),
+        })?;
+
+        let tls_enabled = cfg!(any(
+            feature = "tls-native",
+            feature = "tls-rustls-native",
+            feature = "tls-rustls-webpki",
+        ));
+
+        match url.scheme() {
+            "wss" if !tls_enabled => {
+                return Err(WsIoError::invalid_config(
+                    "TLS is required for wss:// URLs, but no TLS feature is enabled",
+                ));
+            },
+            "ws" | "wss" => {},
+            scheme => return Err(WsIoError::invalid_config(format!("Invalid URL scheme: {scheme}"))),
         }
 
-        let query_pairs = url
-            .query_pairs()
-            .filter(|(key, _)| key != "namespace")
-            .map(|(key, value)| (key.into_owned(), value.into_owned()))
-            .collect::<Vec<_>>();
-
         let namespace = resolve_path(url.path())?;
-        url.query_pairs_mut()
-            .clear()
-            .extend_pairs(query_pairs)
-            .append_pair("namespace", &namespace);
+        let query = form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(url.query_pairs().filter(|(key, _)| key != "namespace"))
+            .append_pair("namespace", &namespace)
+            .finish();
 
+        url.set_query(Some(&query));
         url.set_path("ws.io");
         Ok(Self {
             config: WsIoClientConfig {
@@ -320,6 +333,34 @@ impl WsIoClientBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn builder_and_client_debug_only_show_the_connection_origin() {
+        let builder = WsIoClient::builder(
+            "ws://test-user:test-password@example.test:8080/test-namespace?test-query=test-token#test-fragment",
+        )
+        .unwrap()
+        .request_path("/test-request-path")
+        .unwrap();
+
+        let builder_debug = format!("{builder:?}");
+        let client = builder.build().unwrap();
+
+        for debug in [builder_debug, format!("{client:?}")] {
+            assert!(debug.contains("ws://example.test:8080"));
+            for component in [
+                "test-user",
+                "test-password",
+                "test-namespace",
+                "test-request-path",
+                "test-query",
+                "test-token",
+                "test-fragment",
+            ] {
+                assert!(!debug.contains(component), "Debug exposed {component}");
+            }
+        }
+    }
 
     #[test]
     fn builder_url_carries_normalized_namespace_and_request_path() {

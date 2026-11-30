@@ -1,11 +1,11 @@
 use std::{
-    pin::Pin,
     sync::Arc,
     time::Duration,
 };
 
 use bytes::Bytes;
 use derive_more::Debug;
+use futures_util::future::BoxFuture;
 use tokio_tungstenite::tungstenite::{
     http::Request,
     protocol::WebSocketConfig,
@@ -28,15 +28,14 @@ type InitHandler = Box<
             Arc<WsIoClientSession>,
             Option<&'a [u8]>,
             &'a WsIoPacketCodec,
-        ) -> Pin<Box<dyn Future<Output = WsIoResult<Option<Bytes>>> + Send + 'a>>
+        ) -> BoxFuture<'a, WsIoResult<Option<Bytes>>>
         + Send
         + Sync
         + 'static,
 >;
 
-type RequestModifier = Box<
-    dyn Fn(Request<()>) -> Pin<Box<dyn Future<Output = anyhow::Result<Request<()>>> + Send>> + Send + Sync + 'static,
->;
+type RequestModifier =
+    Box<dyn Fn(Request<()>) -> BoxFuture<'static, anyhow::Result<Request<()>>> + Send + Sync + 'static>;
 
 #[derive(Debug)]
 pub(crate) struct WsIoClientConfig {
