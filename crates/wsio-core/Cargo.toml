@@ -4,7 +4,7 @@ version = "0.17.0"
 edition.workspace = true
 rust-version.workspace = true
 
-description = ""
+description = "Shared packets, codecs, transformers, and errors for the ws.io server and client."
 # documentation = "https://docs.rs/crate-name"
 # homepage.workspace = true
 license.workspace = true

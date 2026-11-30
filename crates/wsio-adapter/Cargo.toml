@@ -4,7 +4,7 @@ version = "0.1.5"
 edition.workspace = true
 rust-version.workspace = true
 
-description = ""
+description = "Reserved for future ws.io adapter integrations."
 # documentation = "https://docs.rs/crate-name"
 # homepage.workspace = true
 license.workspace = true
