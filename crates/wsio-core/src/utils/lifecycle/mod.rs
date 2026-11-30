@@ -5,13 +5,15 @@ use std::{
 
 use tokio_util::sync::CancellationToken;
 
-// Structs
 #[derive(Debug, Default)]
 pub struct WsIoLifecycleCompletionSlot {
     token: tokio::sync::Mutex<Option<CancellationToken>>,
 }
 
 impl WsIoLifecycleCompletionSlot {
+    /// Waits for the running operation, or spawns `operation` as a detached task and
+    /// waits for it. Overlapping calls drop their own `operation`; dropping a waiter
+    /// does not cancel the running one.
     pub async fn wait_or_spawn<F, Fut>(self: &Arc<Self>, operation: F)
     where
         F: FnOnce() -> Fut + Send + 'static,

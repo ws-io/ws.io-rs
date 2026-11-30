@@ -32,7 +32,6 @@ use tokio_util::sync::CancellationToken;
 
 use crate::packet::codecs::WsIoPacketCodec;
 
-// Types
 type DataDecoder = fn(&[u8], &WsIoPacketCodec) -> Result<Arc<dyn Any + Send + Sync>>;
 type Handler<C> = Arc<
     dyn Fn(Arc<C>, Arc<dyn Any + Send + Sync>) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'static>>
@@ -43,16 +42,13 @@ type Handler<C> = Arc<
 
 type HandlerResult = Result<Result<()>, Box<dyn Any + Send>>;
 
-// Constants/Statics
 static EMPTY_EVENT_DATA_ANY_ARC: LazyLock<Arc<dyn Any + Send + Sync>> = LazyLock::new(|| Arc::new(()));
 
-// Enums
 enum HandlerSnapshot<C> {
     Single(Handler<C>),
     Multiple(Vec<Handler<C>>),
 }
 
-// Structs
 struct EventEntry<C> {
     data_decoder: DataDecoder,
     data_type_id: TypeId,
@@ -100,16 +96,12 @@ impl<C: Send + Sync + 'static> WsIoEventRegistry<C> {
         }
     }
 
-    // Public methods
     /// Dispatches one event packet and waits until all selected handlers finish or are canceled.
     ///
-    /// When polled, decodes `packet_data` using `packet_codec` and invokes matching
-    /// handlers concurrently with shared `ctx` and decoded payload values. Handler
-    /// execution order is unspecified. Without payload data, only handlers
-    /// registered for `()` run. Events without registered handlers are ignored.
-    /// A single handler runs inline; multiple handlers run in separate tasks.
-    /// Handler errors and panics do not fail dispatch and are logged when
-    /// the `tracing` feature is enabled.
+    /// Handlers run concurrently in unspecified order: a single handler inline,
+    /// multiple handlers in separate tasks. Without payload data, only handlers
+    /// registered for `()` run. Handler errors and panics do not fail dispatch and
+    /// are logged when the `tracing` feature is enabled.
     ///
     /// # Errors
     ///
@@ -225,10 +217,12 @@ impl<C: Send + Sync + 'static> WsIoEventRegistry<C> {
             }
         }
 
-        if let Entry::Occupied(entry) = self.event_entries.write().entry(event.to_owned())
-            && entry.get().handlers.read().is_empty()
+        let mut event_entries = self.event_entries.write();
+        if event_entries
+            .get(event)
+            .is_some_and(|event_entry| event_entry.handlers.read().is_empty())
         {
-            entry.remove();
+            event_entries.remove(event);
         }
     }
 
@@ -285,7 +279,6 @@ impl<C: Send + Sync + 'static> WsIoEventRegistry<C> {
     }
 }
 
-// Functions
 #[inline]
 fn decode_data_as_any_arc<D: DeserializeOwned + Send + Sync + 'static>(
     bytes: &[u8],

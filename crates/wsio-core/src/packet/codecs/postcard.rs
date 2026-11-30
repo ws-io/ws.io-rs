@@ -7,7 +7,6 @@ use serde::{
 
 use super::super::WsIoPacket;
 
-// Structs
 pub(super) struct WsIoPacketPostcardCodec;
 
 impl WsIoPacketPostcardCodec {

@@ -34,7 +34,6 @@ use super::zstd::{
     context_pool::WsIoPacketZstdContextPool,
 };
 
-// Enums
 enum WsIoPacketCompressionBackend {
     #[cfg(feature = "packet-transformer-lz4")]
     Lz4,
@@ -74,7 +73,6 @@ impl WsIoPacketCompressionBackend {
     }
 }
 
-// Structs
 struct WsIoPacketCompressionState {
     backend: WsIoPacketCompressionBackend,
     blocking_semaphore: Arc<Semaphore>,

@@ -26,7 +26,6 @@ use self::{
 };
 use super::WsIoPacket;
 
-// Enums
 #[derive(Debug, Clone)]
 pub enum WsIoPacketCodec {
     #[cfg(feature = "packet-codec-cbor")]
@@ -42,7 +41,6 @@ pub enum WsIoPacketCodec {
 }
 
 impl WsIoPacketCodec {
-    #[inline]
     pub fn decode(&self, bytes: &[u8]) -> Result<WsIoPacket> {
         match self {
             #[cfg(feature = "packet-codec-cbor")]
@@ -71,7 +69,6 @@ impl WsIoPacketCodec {
         }
     }
 
-    #[inline]
     pub fn encode(&self, packet: &WsIoPacket) -> Result<Bytes> {
         match self {
             #[cfg(feature = "packet-codec-cbor")]

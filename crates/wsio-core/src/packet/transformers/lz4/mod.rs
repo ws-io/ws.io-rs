@@ -11,26 +11,22 @@ use super::compression::frame::{
     WsIoPacketCompressionFrameHeader,
 };
 
-// Structs
 /// Configuration for the built-in LZ4 block packet transformer.
 #[derive(Debug, Clone, Copy)]
 pub struct WsIoPacketLz4TransformerConfig {
-    /// The minimum work size for dispatching to Tokio's blocking pool.
+    /// The minimum work size for running compression or decompression on Tokio's
+    /// blocking pool instead of inline.
     ///
-    /// Encoding uses input size; decoding uses the larger of encoded and original
-    /// sizes. Defaults to 64 KiB. `usize::MAX` keeps work inline; `0` offloads all
-    /// attempted compression and decompression when a Tokio runtime is active.
+    /// Encoding measures the input size; decoding the larger of the compressed
+    /// payload (excluding the frame header) and original sizes. Work always runs inline without an active Tokio runtime.
     pub blocking_threshold: usize,
 
-    /// The minimum packet size for attempting compression. Defaults to 256 bytes.
-    ///
-    /// Smaller packets and compression without a size reduction use raw payloads.
+    /// The minimum packet size for attempting compression.
     pub compression_threshold: usize,
 
     /// Maximum uncompressed packet size accepted during encoding and decoding.
     ///
-    /// Defaults to 16 MiB. The frame also limits input to `u32::MAX` bytes.
-    /// `0` accepts only empty uncompressed payloads.
+    /// The frame also limits input to `u32::MAX` bytes.
     pub max_decompressed_size: usize,
 }
 
@@ -44,7 +40,6 @@ impl Default for WsIoPacketLz4TransformerConfig {
     }
 }
 
-// Functions
 pub(super) fn compress_frame(bytes: &[u8], header: WsIoPacketCompressionFrameHeader) -> Result<Vec<u8>> {
     let capacity = get_maximum_output_size(bytes.len());
     let mut output = header.allocate(capacity)?;

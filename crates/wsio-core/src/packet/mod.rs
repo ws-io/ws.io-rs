@@ -15,7 +15,6 @@ use serde_repr::{
 pub mod codecs;
 pub mod transformers;
 
-// Enums
 #[repr(u8)]
 #[derive(Debug, Clone, Serialize_repr, Deserialize_repr)]
 pub enum WsIoPacketType {
@@ -25,7 +24,6 @@ pub enum WsIoPacketType {
     Ready = 3,
 }
 
-// Structs
 #[derive(Deserialize)]
 struct InnerPacket(WsIoPacketType, Option<String>, Option<Bytes>);
 
@@ -40,7 +38,6 @@ pub struct WsIoPacket {
 }
 
 impl WsIoPacket {
-    #[inline]
     pub fn new(r#type: WsIoPacketType, key: Option<&str>, data: Option<Bytes>) -> Self {
         Self {
             data,
@@ -49,7 +46,6 @@ impl WsIoPacket {
         }
     }
 
-    // Protected methods
     #[inline]
     pub(self) fn from_inner(inner: InnerPacket) -> Result<Self> {
         let InnerPacket(r#type, key, data) = inner;
@@ -65,8 +61,6 @@ impl WsIoPacket {
         InnerPacketRef(&self.r#type, &self.key, &self.data)
     }
 
-    // Public methods
-    #[inline]
     pub fn new_disconnect() -> Self {
         Self::new(WsIoPacketType::Disconnect, None, None)
     }
@@ -80,12 +74,10 @@ impl WsIoPacket {
         }
     }
 
-    #[inline]
     pub fn new_init(data: Option<Bytes>) -> Self {
         Self::new(WsIoPacketType::Init, None, data)
     }
 
-    #[inline]
     pub fn new_ready() -> Self {
         Self::new(WsIoPacketType::Ready, None, None)
     }

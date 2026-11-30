@@ -18,7 +18,6 @@ use super::super::compression::frame::{
     WsIoPacketCompressionFrameHeader,
 };
 
-// Structs
 struct WsIoPacketContextCache<Context> {
     contexts: parking_lot::Mutex<Vec<Context>>,
 }

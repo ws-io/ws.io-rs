@@ -24,13 +24,11 @@ use crate::packet::{
     transformers::WsIoPacketTransformer,
 };
 
-// Enums
 enum CompletedWebSocketTask {
     Read,
     Write,
 }
 
-// Constants/Statics
 const DEFAULT_BUFFER_SIZE: usize = 8 * 1024;
 
 /// Default message capacity of each internal channel.
@@ -43,15 +41,9 @@ pub const DEFAULT_MAX_OUTGOING_MESSAGE_SIZE: usize = 2 * 1024 * 1024;
 /// plus room for queued control frames.
 pub const OUTGOING_FRAME_OVERHEAD: usize = 14 + 256;
 
-// Functions
-
-/// Returns the default WebSocket transport configuration shared by servers and clients.
+/// Returns the WebSocket configuration shared by servers and clients.
 ///
-/// The defaults are 8 MiB per incoming frame, 16 MiB per incoming message, and 8 KiB read
-/// and write buffers. The maximum write buffer fits [`DEFAULT_MAX_OUTGOING_MESSAGE_SIZE`]
-/// plus the write buffer and [`OUTGOING_FRAME_OVERHEAD`]. Other settings use
-/// [`WebSocketConfig::default`].
-#[inline]
+/// It passes [`validate_transport_config`] with [`DEFAULT_MAX_OUTGOING_MESSAGE_SIZE`].
 pub fn default_websocket_config() -> WebSocketConfig {
     WebSocketConfig::default()
         .max_frame_size(Some(8 * 1024 * 1024))
@@ -84,8 +76,8 @@ pub async fn encode_packet_to_message(
     Ok(Arc::new(Message::Binary(bytes)))
 }
 
-/// Waits for either transport task to finish, then stops its sibling.
-/// If neither finishes within the grace period, aborts and joins both tasks.
+/// Waits for either transport task to finish, then aborts and joins the other.
+/// If neither finishes within `shutdown_timeout`, aborts and joins both.
 pub async fn shutdown_websocket_stream_tasks(
     mut read_task: tokio::task::JoinHandle<()>,
     mut write_task: tokio::task::JoinHandle<()>,
@@ -123,11 +115,16 @@ pub async fn shutdown_websocket_stream_tasks(
     }
 }
 
-/// Validates queue capacity and outgoing WebSocket buffer requirements.
+/// Validates channel capacity and the outgoing WebSocket buffer limits.
+///
+/// tungstenite buffers up to `write_buffer_size` bytes before flushing, so
+/// `max_write_buffer_size` must also fit one maximum outgoing message plus
+/// [`OUTGOING_FRAME_OVERHEAD`]; otherwise sending it can fail while earlier data
+/// is still buffered.
 ///
 /// # Errors
 ///
-/// Returns an error for invalid capacities, size overflow, or an insufficient write buffer.
+/// Returns an error when a limit is out of range, too small, or overflows.
 pub fn validate_transport_config(
     config: &WebSocketConfig,
     channel_capacity: usize,

@@ -5,12 +5,9 @@ use tokio_util::sync::CancellationToken;
 pub trait TaskSpawner: Send + Sync + 'static {
     fn cancel_token(&self) -> CancellationToken;
 
-    /// Runs work until completion or cancellation, reporting errors with the `tracing` feature.
-    ///
-    /// Spawns `future` immediately on the current Tokio runtime. Cancellation from
-    /// [`Self::cancel_token`] drops unfinished work; completed side effects are not
-    /// rolled back. If cancellation and completion are both ready, cancellation
-    /// takes precedence. The caller does not receive a result or a join handle.
+    /// Spawns `future` on the current Tokio runtime, dropping it once
+    /// [`Self::cancel_token`] is canceled, which wins when both are ready. Errors
+    /// are only logged, with the `tracing` feature.
     ///
     /// # Panics
     ///

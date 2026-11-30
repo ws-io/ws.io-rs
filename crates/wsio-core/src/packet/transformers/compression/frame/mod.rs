@@ -8,7 +8,6 @@ use anyhow::{
 };
 use bytes::Bytes;
 
-// Constants/Statics
 const COMPRESSION_ALGORITHM_MASK: u8 = 0x1e;
 const COMPRESSION_ALGORITHM_SHIFT: u8 = 1;
 const COMPRESSED_FLAG_MASK: u8 = 1;
@@ -18,7 +17,6 @@ const ORIGINAL_LENGTH_OFFSET: usize = size_of::<u8>();
 const ORIGINAL_LENGTH_SIZE: usize = size_of::<u32>();
 pub(in super::super) const COMPRESSION_FRAME_HEADER_SIZE: usize = ORIGINAL_LENGTH_OFFSET + ORIGINAL_LENGTH_SIZE;
 
-// Enums
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum WsIoPacketCompressionAlgorithm {
@@ -26,7 +24,6 @@ pub(super) enum WsIoPacketCompressionAlgorithm {
     Lz4 = 2,
 }
 
-// Structs
 #[derive(Debug, Clone, Copy)]
 pub(in super::super) struct WsIoPacketCompressionFrameHeader {
     pub(super) algorithm: WsIoPacketCompressionAlgorithm,
