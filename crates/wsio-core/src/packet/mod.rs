@@ -16,6 +16,10 @@ use crate::error::{
     WsIoResult,
 };
 
+/// Wire discriminants shared with every ws.io client, including the TypeScript one.
+///
+/// The handshake carries no protocol version: an unknown discriminant fails packet decoding and
+/// closes the connection, so a new packet type needs both peers upgraded first.
 #[repr(u8)]
 #[derive(Debug, Clone, Serialize_repr, Deserialize_repr)]
 #[non_exhaustive]

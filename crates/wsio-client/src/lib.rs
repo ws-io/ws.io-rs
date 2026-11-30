@@ -29,6 +29,7 @@ use self::{
     session::WsIoClientSession,
 };
 
+/// Dropping every handle does not stop the runtime; call [`Self::disconnect`].
 #[derive(Debug, Clone)]
 pub struct WsIoClient(Arc<WsIoClientRuntime>);
 
