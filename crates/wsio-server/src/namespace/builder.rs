@@ -27,13 +27,12 @@ use crate::{
         utils::path::resolve_path,
     },
     runtime::WsIoServerRuntime,
+    settings::builder_settings_setters,
 };
 
 /// Configures and registers a namespace.
 ///
-/// Settings start from the server's values. Setters named like those on
-/// [`WsIoServerBuilder`](crate::builder::WsIoServerBuilder) override them for this
-/// namespace only and are documented there.
+/// Settings start from the server's values and can be overridden for this namespace.
 ///
 /// Registering a callback replaces the previous one of that kind. Callbacks may run
 /// concurrently for different connections, with no ordering across connections. A timeout or
@@ -61,70 +60,7 @@ impl WsIoServerNamespaceBuilder {
         }
     }
 
-    pub fn broadcast_concurrency_limit(mut self, broadcast_concurrency_limit: usize) -> Self {
-        self.config.settings.broadcast_concurrency_limit = broadcast_concurrency_limit;
-        self
-    }
-
-    pub fn broadcast_send_timeout(mut self, duration: Duration) -> Self {
-        self.config.settings.broadcast_send_timeout = duration;
-        self
-    }
-
-    pub fn channel_capacity(mut self, channel_capacity: usize) -> Self {
-        self.config.settings.channel_capacity = channel_capacity;
-        self
-    }
-
-    pub fn connection_idle_timeout(mut self, duration: impl Into<Option<Duration>>) -> Self {
-        self.config.settings.connection_idle_timeout = duration.into();
-        self
-    }
-
-    pub fn disconnect_timeout(mut self, duration: Duration) -> Self {
-        self.config.settings.disconnect_timeout = duration;
-        self
-    }
-
-    pub fn http_request_upgrade_timeout(mut self, duration: Duration) -> Self {
-        self.config.settings.http_request_upgrade_timeout = duration;
-        self
-    }
-
-    pub fn init_request_handler_timeout(mut self, duration: Duration) -> Self {
-        self.config.settings.init_request_handler_timeout = duration;
-        self
-    }
-
-    pub fn init_response_handler_timeout(mut self, duration: Duration) -> Self {
-        self.config.settings.init_response_handler_timeout = duration;
-        self
-    }
-
-    pub fn init_response_timeout(mut self, duration: Duration) -> Self {
-        self.config.settings.init_response_timeout = duration;
-        self
-    }
-
-    pub fn max_outgoing_message_size(mut self, max_outgoing_message_size: usize) -> Self {
-        self.config.settings.max_outgoing_message_size = max_outgoing_message_size;
-        self
-    }
-
-    pub fn max_pending_event_bytes(mut self, max_pending_event_bytes: usize) -> Self {
-        self.config.settings.max_pending_event_bytes = max_pending_event_bytes;
-        self
-    }
-
-    pub fn middleware_execution_timeout(mut self, duration: Duration) -> Self {
-        self.config.settings.middleware_execution_timeout = duration;
-        self
-    }
-
-    pub fn on_close_handler_timeout(mut self, duration: Duration) -> Self {
-        self.config.settings.on_close_handler_timeout = duration;
-        self
-    }
+    builder_settings_setters!();
 
     /// Registers the on-connect handler, awaited within [`Self::on_connect_handler_timeout`]
     /// after middleware and before the Ready packet is queued.
@@ -139,11 +75,6 @@ impl WsIoServerNamespaceBuilder {
         self
     }
 
-    pub fn on_connect_handler_timeout(mut self, duration: Duration) -> Self {
-        self.config.settings.on_connect_handler_timeout = duration;
-        self
-    }
-
     /// Registers the on-ready handler, run with
     /// [`TaskSpawner::spawn_task`](crate::core::traits::task::spawner::TaskSpawner::spawn_task)
     /// after the Ready packet is queued and the connection is inserted into the namespace.
@@ -154,17 +85,7 @@ impl WsIoServerNamespaceBuilder {
         H: Fn(Arc<WsIoServerConnection>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
-        self.config.on_ready_handler = Some(Arc::new(move |connection| Box::pin(handler(connection))));
-        self
-    }
-
-    pub fn packet_codec(mut self, packet_codec: WsIoPacketCodec) -> Self {
-        self.config.settings.packet_codec = packet_codec;
-        self
-    }
-
-    pub fn packet_transformer(mut self, packet_transformer: WsIoPacketTransformer) -> Self {
-        self.config.settings.packet_transformer = packet_transformer;
+        self.config.on_ready_handler = Some(Box::new(move |connection| Box::pin(handler(connection))));
         self
     }
 
@@ -183,16 +104,6 @@ impl WsIoServerNamespaceBuilder {
         Ok(namespace)
     }
 
-    pub fn websocket_config(mut self, websocket_config: WebSocketConfig) -> Self {
-        self.config.settings.websocket_config = websocket_config;
-        self
-    }
-
-    pub fn websocket_config_mut<F: FnOnce(&mut WebSocketConfig)>(mut self, f: F) -> Self {
-        f(&mut self.config.settings.websocket_config);
-        self
-    }
-
     /// Registers middleware, awaited within [`Self::middleware_execution_timeout`] after the
     /// init-response handler and before the on-connect handler.
     ///
@@ -209,7 +120,8 @@ impl WsIoServerNamespaceBuilder {
     /// Registers the init-request handler, awaited within [`Self::init_request_handler_timeout`]
     /// before the server init packet is queued.
     ///
-    /// Returned data is encoded with the namespace codec into that packet. A handler error,
+    /// Data encoded with the namespace codec can reach the peer before [`Self::with_middleware`]
+    /// authorizes the connection. Authorize sensitive init data in this handler. A handler error,
     /// unwinding panic, encoding error, or timeout aborts connection setup.
     pub fn with_init_request<H, Fut, D>(mut self, handler: H) -> Self
     where

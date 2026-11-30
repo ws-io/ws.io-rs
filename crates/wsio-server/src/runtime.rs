@@ -16,7 +16,6 @@ use serde::Serialize;
 use tokio_util::task::TaskTracker;
 
 use crate::{
-    config::WsIoServerConfig,
     core::{
         error::{
             WsIoError,
@@ -28,10 +27,8 @@ use crate::{
             path::resolve_path,
         },
     },
-    namespace::{
-        WsIoServerNamespace,
-        builder::WsIoServerNamespaceBuilder,
-    },
+    namespace::WsIoServerNamespace,
+    settings::WsIoServerConfig,
 };
 
 #[derive(Debug)]
@@ -119,17 +116,14 @@ impl WsIoServerRuntime {
             "broadcasting server event"
         );
 
-        for result in join_all(
+        join_all(
             self.clone_namespaces()
                 .iter()
                 .map(|namespace| namespace.emit(event, data)),
         )
         .await
-        {
-            result?;
-        }
-
-        Ok(())
+        .into_iter()
+        .collect()
     }
 
     pub(crate) async fn disconnect_all(&self) {
@@ -169,29 +163,23 @@ impl WsIoServerRuntime {
             Entry::Occupied(entry) => {
                 #[cfg(feature = "tracing")]
                 tracing::debug!(namespace = entry.key(), "refusing duplicate namespace registration");
-                return Err(WsIoError::invalid_config(format!(
+                Err(WsIoError::invalid_config(format!(
                     "Namespace {} already exists",
                     entry.key()
-                )));
+                )))
             },
             Entry::Vacant(entry) => {
                 #[cfg(feature = "tracing")]
                 tracing::info!(namespace = entry.key(), "registered namespace");
                 entry.insert(namespace);
+                Ok(())
             },
         }
-
-        Ok(())
     }
 
     #[inline]
     pub(crate) fn namespace_count(&self) -> usize {
         self.namespaces.read().len()
-    }
-
-    #[inline]
-    pub(crate) fn new_namespace_builder(self: &Arc<Self>, path: &str) -> WsIoServerNamespaceBuilder {
-        WsIoServerNamespaceBuilder::new(path, Arc::clone(self))
     }
 
     pub(crate) async fn remove_namespace(&self, path: &str) {

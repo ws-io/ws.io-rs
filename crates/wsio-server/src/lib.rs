@@ -4,7 +4,6 @@ use serde::Serialize;
 pub use wsio_core as core;
 
 pub mod builder;
-mod config;
 pub mod connection;
 pub mod namespace;
 mod request;
@@ -79,7 +78,7 @@ impl WsIoServer {
     /// [`resolve_path`](crate::core::utils::path::resolve_path) when registering.
     #[inline]
     pub fn new_namespace_builder(&self, path: impl AsRef<str>) -> WsIoServerNamespaceBuilder {
-        self.0.new_namespace_builder(path.as_ref())
+        WsIoServerNamespaceBuilder::new(path.as_ref(), Arc::clone(&self.0))
     }
 
     /// Removes and shuts down the namespace with this normalized path. The shutdown continues if

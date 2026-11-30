@@ -26,10 +26,10 @@ fn check_header_token<ReqBody>(request: &Request<ReqBody>, name: HeaderName, exp
     })
 }
 
-pub(super) fn dispatch_request<ReqBody, ResBody: Default, E>(
+pub(super) fn dispatch_request<ReqBody, ResBody: Default>(
     request: &mut Request<ReqBody>,
     runtime: &WsIoServerRuntime,
-) -> anyhow::Result<Response<ResBody>, E> {
+) -> Response<ResBody> {
     if request.method() != Method::GET {
         #[cfg(feature = "tracing")]
         tracing::trace!(
@@ -121,18 +121,14 @@ pub(super) fn dispatch_request<ReqBody, ResBody: Default, E>(
 
     #[cfg(feature = "tracing")]
     tracing::debug!(namespace = namespace.path(), "accepted WebSocket upgrade request");
-    Ok(response.map(|()| ResBody::default()))
+    response.map(|()| ResBody::default())
 }
 
 #[inline]
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "the adapter response must preserve the wrapped service error type"
-)]
-fn respond<ResBody: Default, E>(status: StatusCode) -> anyhow::Result<Response<ResBody>, E> {
+pub(super) fn respond<ResBody: Default>(status: StatusCode) -> Response<ResBody> {
     let mut response = Response::new(ResBody::default());
     *response.status_mut() = status;
-    Ok(response)
+    response
 }
 
 #[cfg(test)]
@@ -279,7 +275,7 @@ mod tests {
             let method = request.method().clone();
             let version = request.version();
             let has_upgrade = request.extensions().get::<OnUpgrade>().is_some();
-            let response = dispatch_request::<_, (), Infallible>(&mut request, &server.0).unwrap();
+            let response = dispatch_request::<_, ()>(&mut request, &server.0);
 
             assert_eq!(response.status(), expected_status, "{name}");
             assert_eq!(request.headers(), &headers, "{name}");
@@ -319,7 +315,7 @@ mod tests {
                 .serve_connection(
                     TokioIo::new(server_io),
                     service_fn(move |mut request: Request<Incoming>| {
-                        let response = dispatch_request::<_, EmptyBody, Infallible>(&mut request, &runtime).unwrap();
+                        let response = dispatch_request::<_, EmptyBody>(&mut request, &runtime);
                         assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
                         assert_eq!(response.headers()[SEC_WEBSOCKET_ACCEPT], "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
                         async { Ok::<_, Infallible>(response) }

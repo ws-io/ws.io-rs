@@ -106,30 +106,24 @@ pub struct WsIoServerConnection {
 
 impl FmtDebug for WsIoServerConnection {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        let event_dispatcher_task = match self.event_dispatcher_task.try_lock() {
-            Some(task) if task.is_some() => "<task>",
-            Some(_) => "<none>",
-            None => "<locked>",
-        };
+        fn describe<T>(slot: &parking_lot::Mutex<Option<T>>, present: &'static str) -> &'static str {
+            match slot.try_lock() {
+                Some(value) if value.is_some() => present,
+                Some(_) => "<none>",
+                None => "<locked>",
+            }
+        }
 
-        let init_timeout_task = match self.init_timeout_task.try_lock() {
-            Some(task) if task.is_some() => "<task>",
-            Some(_) => "<none>",
-            None => "<locked>",
-        };
-
-        let on_close_handler = match self.on_close_handler.try_lock() {
-            Some(handler) if handler.is_some() => "<handler>",
-            Some(_) => "<none>",
-            None => "<locked>",
-        };
+        let event_dispatcher_task = describe(&self.event_dispatcher_task, "<task>");
+        let init_timeout_task = describe(&self.init_timeout_task, "<task>");
+        let on_close_handler = describe(&self.on_close_handler, "<handler>");
 
         let mut debug = f.debug_struct("WsIoServerConnection");
         debug
             .field("id", &self.id)
             .field("state", &self.state)
-            .field("request_uri", &self.request_uri)
-            .field("headers", &self.headers)
+            .field("request_path", &self.request_uri.path())
+            .field("header_count", &self.headers.len())
             .field("message_tx", &self.message_tx)
             .field("event_queue_tx", &self.event_queue_tx)
             .field("pending_event_budget", &self.pending_event_budget)
@@ -209,7 +203,7 @@ impl WsIoServerConnection {
     }
 
     #[inline]
-    async fn handle_event_packet(self: &Arc<Self>, packet: WsIoPacket, decoded_len: usize) -> WsIoResult<()> {
+    async fn handle_event_packet(&self, packet: WsIoPacket, decoded_len: usize) -> WsIoResult<()> {
         #[cfg(feature = "tracing")]
         tracing::trace!(
             connection_id = self.id,
@@ -315,7 +309,7 @@ impl WsIoServerConnection {
         #[cfg(feature = "tracing")]
         tracing::debug!(connection_id = self.id, "server connection is ready");
 
-        if let Some(on_ready_handler) = self.namespace.config.on_ready_handler.clone() {
+        if let Some(on_ready_handler) = &self.namespace.config.on_ready_handler {
             self.spawn_task(on_ready_handler(Arc::clone(self)));
         }
 
@@ -438,37 +432,22 @@ impl WsIoServerConnection {
 
     pub(super) async fn handle_incoming_packet(self: &Arc<Self>, encoded_packet: Bytes) -> WsIoResult<()> {
         let (packet, decoded_len) = {
-            let encoded_packet = self
-                .namespace
-                .config
-                .settings
-                .packet_transformer
-                .decode(encoded_packet)
-                .await?;
+            let settings = &self.namespace.config.settings;
+            let decoded_packet = settings.packet_transformer.decode(encoded_packet).await?;
+            let packet = settings.packet_codec.decode(&decoded_packet).inspect_err(|_err| {
+                #[cfg(feature = "tracing")]
+                tracing::debug!(
+                    connection_id = self.id,
+                    error = _err as &(dyn std::error::Error + 'static),
+                    "failed to decode client packet"
+                );
+            })?;
 
-            match self.namespace.config.settings.packet_codec.decode(&encoded_packet) {
-                Ok(packet) => (packet, encoded_packet.len()),
-                Err(err) => {
-                    #[cfg(feature = "tracing")]
-                    tracing::debug!(
-                        connection_id = self.id,
-                        error = &err as &(dyn std::error::Error + 'static),
-                        "failed to decode client packet"
-                    );
-
-                    return Err(err);
-                },
-            }
+            (packet, decoded_packet.len())
         };
 
         match &packet.r#type {
-            WsIoPacketType::Event => {
-                if self.is_ready() {
-                    return self.handle_event_packet(packet, decoded_len).await;
-                }
-
-                Ok(())
-            },
+            WsIoPacketType::Event if self.is_ready() => self.handle_event_packet(packet, decoded_len).await,
             WsIoPacketType::Init => self.handle_init_packet(packet.data.as_deref()).await,
             _ => Ok(()),
         }
@@ -743,7 +722,8 @@ impl WsIoServerConnection {
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
         let handler: BoxAsyncUnaryResultHandler<Self> = Box::new(move |connection| Box::pin(handler(connection)));
-        *self.on_close_handler.lock() = Some(handler);
+        // Handler captures may re-enter on_close while being dropped.
+        let _previous = self.on_close_handler.lock().replace(handler);
     }
 
     pub fn request_uri(&self) -> &Uri {
@@ -893,6 +873,54 @@ mod tests {
         }
 
         bail!(message)
+    }
+
+    #[test]
+    fn replacing_a_close_handler_releases_its_captures_outside_the_lock() {
+        struct Capture(Arc<WsIoServerConnection>);
+
+        impl Drop for Capture {
+            fn drop(&mut self) {
+                assert!(self.0.on_close_handler.try_lock().is_some());
+            }
+        }
+
+        let (_server, connection, _, _) = new_connection(|builder| builder);
+        let capture = Capture(Arc::clone(&connection));
+        connection.on_close(move |_| {
+            let _ = &capture;
+            std::future::ready(Ok(()))
+        });
+
+        connection.on_close(async |_| Ok(()));
+        assert_eq!(Arc::strong_count(&connection), 1);
+    }
+
+    #[test]
+    fn debug_omits_request_credentials() {
+        let server = WsIoServer::builder().build().unwrap();
+        let namespace = server.new_namespace_builder("/test").register().unwrap();
+        let headers = HeaderMap::from_iter([
+            (
+                http::header::COOKIE,
+                http::HeaderValue::from_static("session=fake-cookie"),
+            ),
+            (
+                http::header::AUTHORIZATION,
+                http::HeaderValue::from_static("Bearer fake-bearer"),
+            ),
+        ]);
+
+        let uri = Uri::from_static("/ws.io?token=fake-query-token");
+        let (connection, _, _) = WsIoServerConnection::new(headers.clone(), namespace, uri.clone());
+
+        let debug = format!("{connection:?}");
+        for credential in ["fake-cookie", "fake-bearer", "fake-query-token"] {
+            assert!(!debug.contains(credential));
+        }
+
+        assert_eq!(connection.headers(), &headers);
+        assert_eq!(connection.request_uri(), &uri);
     }
 
     #[tokio::test]

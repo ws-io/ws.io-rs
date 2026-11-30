@@ -1,23 +1,12 @@
 use std::{
-    convert::Infallible,
     future::pending,
-    pin::Pin,
     sync::Arc,
-    task::{
-        Context,
-        Poll,
-    },
     time::Duration,
 };
 
-use bytes::Bytes;
 use http::{
     HeaderMap,
     Uri,
-};
-use http_body::{
-    Body,
-    Frame,
 };
 use tokio_tungstenite::tungstenite::Message;
 
@@ -28,21 +17,6 @@ use crate::{
 };
 
 pub(crate) const TEST_TIMEOUT: Duration = Duration::from_secs(2);
-
-#[derive(Debug, Default)]
-pub(crate) struct TestBody(pub(crate) Option<Bytes>);
-
-impl Body for TestBody {
-    type Data = Bytes;
-    type Error = Infallible;
-
-    fn poll_frame(
-        mut self: Pin<&mut Self>,
-        _: &mut Context<'_>,
-    ) -> Poll<Option<anyhow::Result<Frame<Bytes>, Self::Error>>> {
-        Poll::Ready(self.0.take().map(|bytes| Ok(Frame::data(bytes))))
-    }
-}
 
 /// Reports that it started, then stays pending while holding `alive` until dropped.
 pub(crate) async fn park_until_dropped(

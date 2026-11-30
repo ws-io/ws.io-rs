@@ -171,13 +171,13 @@ impl WsIoServerNamespace {
                 let message = if let Some(idle_timeout) = connection_idle_timeout
                     && connection_clone.is_ready()
                 {
-                    if let Ok(message) = timeout(idle_timeout, ws_stream_reader.next()).await {
-                        message
-                    } else {
+                    let Ok(message) = timeout(idle_timeout, ws_stream_reader.next()).await else {
                         #[cfg(feature = "tracing")]
                         tracing::debug!(connection_id = connection_clone.id(), "server connection idle timeout");
                         break;
-                    }
+                    };
+
+                    message
                 } else {
                     ws_stream_reader.next().await
                 };
@@ -186,19 +186,18 @@ impl WsIoServerNamespace {
                     break;
                 };
 
-                if match message {
-                    Ok(Message::Binary(bytes)) => {
-                        // Treat any single-byte binary frame as a client heartbeat and ignore it;
-                        // receiving it still refreshes the idle timeout
-                        if bytes.len() == 1 {
-                            continue;
-                        }
-
-                        connection_clone.handle_incoming_packet(bytes).await
+                let packet_handling_failed = match message {
+                    // Single-byte client heartbeats refresh the idle timeout.
+                    Ok(Message::Binary(bytes)) if bytes.len() != 1 => {
+                        connection_clone.handle_incoming_packet(bytes).await.is_err()
                     },
                     Ok(Message::Close(_)) => {
                         #[cfg(feature = "tracing")]
-                        tracing::debug!(connection_id = connection_clone.id(), "server read task received close frame");
+                        tracing::debug!(
+                            connection_id = connection_clone.id(),
+                            "server read task received close frame"
+                        );
+
                         break;
                     },
                     Err(_err) => {
@@ -206,13 +205,11 @@ impl WsIoServerNamespace {
                         tracing::debug!(connection_id = connection_clone.id(), error = %_err, "server read task failed");
                         break;
                     },
-                    Ok(Message::Text(_)) => Err(WsIoError::Protocol(
-                        "text WebSocket frames are not supported".to_owned(),
-                    )),
-                    _ => Ok(()),
-                }
-                .is_err()
-                {
+                    Ok(Message::Text(_)) => true,
+                    _ => false,
+                };
+
+                if packet_handling_failed {
                     #[cfg(feature = "tracing")]
                     tracing::debug!(
                         connection_id = connection_clone.id(),
@@ -411,11 +408,10 @@ impl WsIoServerNamespace {
 
     #[inline]
     pub(crate) fn remove_connection_id_from_room(&self, room_name: &str, connection_id: u64) {
-        if let Some(mut entry) = self.rooms.get_mut(room_name) {
-            entry.remove(connection_id);
-        }
-
-        self.rooms.remove_if(room_name, |_, entry| entry.is_empty());
+        self.rooms.remove_if_mut(room_name, |_, members| {
+            members.remove(connection_id);
+            members.is_empty()
+        });
     }
 
     pub fn close_all(self: &Arc<Self>) {
@@ -486,7 +482,6 @@ impl WsIoServerNamespace {
 #[cfg(test)]
 mod tests {
     use std::{
-        convert::Infallible,
         future::pending,
         time::Duration,
     };
@@ -494,15 +489,8 @@ mod tests {
     use anyhow::bail;
     use async_trait::async_trait;
     use bytes::Bytes;
-    use http::{
-        Request,
-        StatusCode,
-    };
-    use hyper::{
-        body::Incoming,
-        server::conn::http1,
-        service::service_fn,
-    };
+    use http::StatusCode;
+    use hyper::server::conn::http1;
     use tokio_tungstenite::client_async;
 
     use super::*;
@@ -515,8 +503,6 @@ mod tests {
                 custom::WsIoPacketCustomTransformer,
             },
         },
-        request::dispatch_request,
-        request_adapters::service::EmptyBody,
         test_support::{
             TEST_TIMEOUT,
             ready_connection,
@@ -627,16 +613,10 @@ mod tests {
         tokio::task::JoinHandle<()>,
     ) {
         let (server_io, client_io) = tokio::io::duplex(4096);
-        let runtime = Arc::clone(&server.0);
+        let service = server.service();
         let http_task = tokio::task::spawn(async move {
             http1::Builder::new()
-                .serve_connection(
-                    TokioIo::new(server_io),
-                    service_fn(move |mut request: Request<Incoming>| {
-                        let runtime = Arc::clone(&runtime);
-                        async move { dispatch_request::<_, EmptyBody, Infallible>(&mut request, &runtime) }
-                    }),
-                )
+                .serve_connection(TokioIo::new(server_io), service)
                 .with_upgrades()
                 .await
                 .unwrap();

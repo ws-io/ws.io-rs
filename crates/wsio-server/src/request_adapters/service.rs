@@ -20,15 +20,20 @@ use http::{
     Response,
     StatusCode,
 };
-use http_body::{
-    Body,
-    Frame,
-    SizeHint,
+use hyper::{
+    body::{
+        Body,
+        Frame,
+        SizeHint,
+    },
+    service::Service as HyperService,
 };
-use hyper::service::Service as HyperService;
 
 use crate::{
-    request::dispatch_request,
+    request::{
+        dispatch_request,
+        respond,
+    },
     runtime::WsIoServerRuntime,
 };
 
@@ -67,9 +72,7 @@ impl<ReqBody> HyperService<Request<ReqBody>> for NotFoundService {
 
     #[inline]
     fn call(&self, _: Request<ReqBody>) -> Self::Future {
-        let mut response = Response::new(EmptyBody);
-        *response.status_mut() = StatusCode::NOT_FOUND;
-        ready(Ok(response))
+        ready(Ok(respond(StatusCode::NOT_FOUND)))
     }
 }
 
@@ -87,7 +90,9 @@ pub struct WsIoServerService<S = NotFoundService> {
 ///
 /// The upgrade spawns a Tokio task, and services may be called outside a runtime, so the work must
 /// not start in `call`.
-#[derive(Debug)]
+#[derive(derive_more::Debug)]
+#[debug("WsIoUpgradeFuture {{ pending: {} }}", request.is_some())]
+#[debug(bounds(ReqBody: std::fmt::Debug, ResBody: std::fmt::Debug, E: std::fmt::Debug))]
 pub struct WsIoUpgradeFuture<ReqBody, ResBody, E> {
     request: Option<(Request<ReqBody>, Arc<WsIoServerRuntime>)>,
     _output: PhantomData<fn() -> (ResBody, E)>,
@@ -97,10 +102,18 @@ pub struct WsIoUpgradeFuture<ReqBody, ResBody, E> {
 impl<ReqBody, ResBody, E> Unpin for WsIoUpgradeFuture<ReqBody, ResBody, E> {}
 
 impl<ReqBody, ResBody, E> WsIoUpgradeFuture<ReqBody, ResBody, E> {
-    pub(super) fn new(request: Request<ReqBody>, runtime: &Arc<WsIoServerRuntime>) -> Self {
-        Self {
-            request: Some((request, Arc::clone(runtime))),
-            _output: PhantomData,
+    pub(super) fn route<F>(
+        request: Request<ReqBody>,
+        runtime: &Arc<WsIoServerRuntime>,
+        forward: impl FnOnce(Request<ReqBody>) -> F,
+    ) -> Either<Self, F> {
+        if request.uri().path() == runtime.config.request_path {
+            Either::Left(Self {
+                request: Some((request, Arc::clone(runtime))),
+                _output: PhantomData,
+            })
+        } else {
+            Either::Right(forward(request))
         }
     }
 }
@@ -111,7 +124,7 @@ impl<ReqBody, ResBody: Default, E> Future for WsIoUpgradeFuture<ReqBody, ResBody
     #[expect(clippy::expect_used, reason = "futures must not be polled after completion")]
     fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Self::Output> {
         let (mut request, runtime) = self.request.take().expect("WsIoUpgradeFuture polled after completion");
-        Poll::Ready(dispatch_request(&mut request, &runtime))
+        Poll::Ready(Ok(dispatch_request(&mut request, &runtime)))
     }
 }
 
@@ -126,11 +139,7 @@ where
 
     #[inline]
     fn call(&self, request: Request<ReqBody>) -> Self::Future {
-        if request.uri().path() == self.runtime.config.request_path {
-            Either::Left(WsIoUpgradeFuture::new(request, &self.runtime))
-        } else {
-            Either::Right(self.inner.call(request))
-        }
+        WsIoUpgradeFuture::route(request, &self.runtime, |request| self.inner.call(request))
     }
 }
 
@@ -169,28 +178,25 @@ mod tests {
             WsIoPacketType,
             codecs::WsIoPacketCodec,
         },
-        test_support::{
-            TEST_TIMEOUT,
-            TestBody,
-        },
+        test_support::TEST_TIMEOUT,
     };
 
     // Intentionally not Clone: native Hyper forwarding must use the supplied service.
     struct InnerService {
-        requests_tx: tokio::sync::mpsc::UnboundedSender<Request<TestBody>>,
+        requests_tx: tokio::sync::mpsc::UnboundedSender<Request<String>>,
     }
 
-    impl HyperService<Request<TestBody>> for InnerService {
+    impl HyperService<Request<String>> for InnerService {
         type Error = &'static str;
         type Future = Ready<anyhow::Result<Self::Response, Self::Error>>;
-        type Response = Response<TestBody>;
+        type Response = Response<String>;
 
-        fn call(&self, request: Request<TestBody>) -> Self::Future {
+        fn call(&self, request: Request<String>) -> Self::Future {
             self.requests_tx.send(request).unwrap();
             ready(Ok(Response::builder()
                 .status(StatusCode::CREATED)
                 .header("x-inner", "response")
-                .body(TestBody(Some(Bytes::from_static(b"inner response"))))
+                .body("inner response".to_owned())
                 .unwrap()))
         }
     }
@@ -212,11 +218,18 @@ mod tests {
         let service = server.service_with_inner(InnerService { requests_tx });
         let request = Request::builder()
             .method(Method::POST)
-            .uri("/socket?namespace=/test")
-            .body(TestBody::default())
+            .uri("/socket?namespace=/test&token=private-query")
+            .header("cookie", "private-cookie")
+            .body("private-body".to_owned())
             .unwrap();
 
-        let response = timeout(TEST_TIMEOUT, service.call(request)).await.unwrap().unwrap();
+        let pending = service.call(request);
+        let debug = format!("{pending:?}");
+        for private in ["private-query", "private-cookie", "private-body"] {
+            assert!(!debug.contains(private));
+        }
+
+        let response = timeout(TEST_TIMEOUT, pending).await.unwrap().unwrap();
         assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
         assert_eq!(
             requests_rx.try_recv().unwrap_err(),
@@ -229,14 +242,14 @@ mod tests {
                 .version(Version::HTTP_2)
                 .uri(uri)
                 .header("x-request-id", "original")
-                .body(TestBody(Some(Bytes::from_static(b"request payload"))))
+                .body("request payload".to_owned())
                 .unwrap();
 
             request.extensions_mut().insert(42_u64);
             let response = timeout(TEST_TIMEOUT, service.call(request)).await.unwrap().unwrap();
             assert_eq!(response.status(), StatusCode::CREATED);
             assert_eq!(response.headers()["x-inner"], "response");
-            assert_eq!(response.body().0.as_deref(), Some(b"inner response".as_slice()));
+            assert_eq!(response.body(), "inner response");
 
             let forwarded = requests_rx.try_recv().unwrap();
             assert_eq!(forwarded.uri(), uri);
@@ -244,7 +257,7 @@ mod tests {
             assert_eq!(forwarded.version(), Version::HTTP_2);
             assert_eq!(forwarded.headers().len(), 1);
             assert_eq!(forwarded.headers()["x-request-id"], "original");
-            assert_eq!(forwarded.body().0.as_deref(), Some(b"request payload".as_slice()));
+            assert_eq!(forwarded.body(), "request payload");
             assert_eq!(forwarded.extensions().get::<u64>(), Some(&42));
             assert_eq!(
                 requests_rx.try_recv().unwrap_err(),

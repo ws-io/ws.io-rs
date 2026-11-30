@@ -92,7 +92,6 @@ foldhash = "0.2.0"
 form_urlencoded = "1.2.3"
 futures-util = { version = "0.3.34", default-features = false }
 http = "1.5.0"
-http-body = "1.1.0"
 hyper = "1.13.0"
 hyper-util = { version = "0.1.21", features = ["tokio"] }
 kikiutils = { version = "1.0.1", features = ["atomic-enum-cell"] }

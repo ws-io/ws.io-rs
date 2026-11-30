@@ -49,11 +49,7 @@ where
 
     #[inline]
     fn call(&mut self, request: Request<ReqBody>) -> Self::Future {
-        if request.uri().path() == self.runtime.config.request_path {
-            Either::Left(WsIoUpgradeFuture::new(request, &self.runtime))
-        } else {
-            Either::Right(self.inner.call(request))
-        }
+        WsIoUpgradeFuture::route(request, &self.runtime, |request| self.inner.call(request))
     }
 
     #[inline]
@@ -70,10 +66,8 @@ mod tests {
             ready,
         },
         mem,
-        sync::Arc,
     };
 
-    use bytes::Bytes;
     use http::{
         Method,
         StatusCode,
@@ -85,53 +79,26 @@ mod tests {
     use super::*;
     use crate::{
         WsIoServer,
-        test_support::{
-            TEST_TIMEOUT,
-            TestBody,
-        },
+        test_support::TEST_TIMEOUT,
     };
 
     struct TestService {
-        ready_rx: Arc<parking_lot::Mutex<tokio::sync::mpsc::UnboundedReceiver<anyhow::Result<(), &'static str>>>>,
-        requests_tx: tokio::sync::mpsc::UnboundedSender<Request<TestBody>>,
+        ready_rx: tokio::sync::mpsc::UnboundedReceiver<anyhow::Result<(), &'static str>>,
+        requests_tx: tokio::sync::mpsc::UnboundedSender<Request<String>>,
         ready: bool,
     }
 
-    impl TestService {
-        fn new(
-            ready_rx: tokio::sync::mpsc::UnboundedReceiver<anyhow::Result<(), &'static str>>,
-            requests_tx: tokio::sync::mpsc::UnboundedSender<Request<TestBody>>,
-        ) -> Self {
-            Self {
-                ready_rx: Arc::new(parking_lot::Mutex::new(ready_rx)),
-                requests_tx,
-                ready: false,
-            }
-        }
-    }
-
-    impl Clone for TestService {
-        fn clone(&self) -> Self {
-            Self {
-                ready_rx: Arc::clone(&self.ready_rx),
-                requests_tx: self.requests_tx.clone(),
-                // Readiness belongs to the polled instance, not its clones.
-                ready: false,
-            }
-        }
-    }
-
-    impl TowerService<Request<TestBody>> for TestService {
+    impl TowerService<Request<String>> for TestService {
         type Error = &'static str;
-        type Future = Ready<anyhow::Result<Response<TestBody>, Self::Error>>;
-        type Response = Response<TestBody>;
+        type Future = Ready<anyhow::Result<Response<String>, Self::Error>>;
+        type Response = Response<String>;
 
         fn poll_ready(&mut self, ctx: &mut Context<'_>) -> Poll<anyhow::Result<(), Self::Error>> {
             if self.ready {
                 return Poll::Ready(Ok(()));
             }
 
-            match self.ready_rx.lock().poll_recv(ctx) {
+            match self.ready_rx.poll_recv(ctx) {
                 Poll::Ready(Some(result)) => {
                     self.ready = result.is_ok();
                     Poll::Ready(result)
@@ -141,7 +108,7 @@ mod tests {
             }
         }
 
-        fn call(&mut self, request: Request<TestBody>) -> Self::Future {
+        fn call(&mut self, request: Request<String>) -> Self::Future {
             assert!(
                 mem::take(&mut self.ready),
                 "call must use the instance that acquired readiness"
@@ -151,7 +118,7 @@ mod tests {
             ready(Ok(Response::builder()
                 .status(StatusCode::CREATED)
                 .header("x-inner", "response")
-                .body(TestBody(Some(Bytes::from_static(b"inner response"))))
+                .body("inner response".to_owned())
                 .unwrap()))
         }
     }
@@ -161,7 +128,12 @@ mod tests {
         let server = WsIoServer::builder().request_path("/socket").unwrap().build().unwrap();
         let (ready_tx, ready_rx) = tokio::sync::mpsc::unbounded_channel();
         let (requests_tx, mut requests_rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut service = server.layer().layer(TestService::new(ready_rx, requests_tx));
+        let mut service = server.layer().layer(TestService {
+            ready_rx,
+            requests_tx,
+            ready: false,
+        });
+
         ready_tx.send(Ok(())).unwrap();
         timeout(TEST_TIMEOUT, poll_fn(|ctx| service.poll_ready(ctx)))
             .await
@@ -174,7 +146,7 @@ mod tests {
                 Request::builder()
                     .method(Method::POST)
                     .uri("/socket?namespace=/test")
-                    .body(TestBody::default())
+                    .body(String::new())
                     .unwrap(),
             ),
         )
@@ -200,14 +172,14 @@ mod tests {
                 .version(Version::HTTP_2)
                 .uri(uri)
                 .header("x-request-id", "original")
-                .body(TestBody(Some(Bytes::from_static(b"request payload"))))
+                .body("request payload".to_owned())
                 .unwrap();
 
             request.extensions_mut().insert(42_u64);
             let response = timeout(TEST_TIMEOUT, service.call(request)).await.unwrap().unwrap();
             assert_eq!(response.status(), StatusCode::CREATED);
             assert_eq!(response.headers()["x-inner"], "response");
-            assert_eq!(response.body().0.as_deref(), Some(b"inner response".as_slice()));
+            assert_eq!(response.body(), "inner response");
 
             let forwarded = requests_rx.try_recv().unwrap();
             assert_eq!(forwarded.uri(), uri);
@@ -215,7 +187,7 @@ mod tests {
             assert_eq!(forwarded.version(), Version::HTTP_2);
             assert_eq!(forwarded.headers().len(), 1);
             assert_eq!(forwarded.headers()["x-request-id"], "original");
-            assert_eq!(forwarded.body().0.as_deref(), Some(b"request payload".as_slice()));
+            assert_eq!(forwarded.body(), "request payload");
             assert_eq!(forwarded.extensions().get::<u64>(), Some(&42));
             assert_eq!(
                 requests_rx.try_recv().unwrap_err(),
