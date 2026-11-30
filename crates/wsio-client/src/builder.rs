@@ -50,6 +50,18 @@ pub struct WsIoClientBuilder {
     connect_url: Url,
 }
 
+macro_rules! config_setters {
+    ($($(#[$doc:meta])* $name:ident($value:ident: $ty:ty);)+) => {
+        $(
+            $(#[$doc])*
+            pub fn $name(mut self, $value: $ty) -> Self {
+                self.config.$name = $value;
+                self
+            }
+        )+
+    };
+}
+
 impl WsIoClientBuilder {
     pub(crate) fn new(url: &str) -> WsIoResult<Self> {
         let mut url = Url::parse(url).map_err(|err| WsIoError::InvalidConfig {
@@ -119,47 +131,53 @@ impl WsIoClientBuilder {
         Ok(WsIoClient(WsIoClientRuntime::new(self.config, self.connect_url)))
     }
 
-    pub fn channel_capacity(mut self, channel_capacity: usize) -> Self {
-        self.config.channel_capacity = channel_capacity;
-        self
+    config_setters! {
+        channel_capacity(channel_capacity: usize);
+
+        /// The WebSocket read and write tasks share this shutdown deadline.
+        disconnect_timeout(duration: Duration);
+
+        init_handler_timeout(duration: Duration);
+
+        /// Expiry closes a connected WebSocket session still waiting for the server init packet.
+        init_packet_timeout(duration: Duration);
+
+        /// The limit applies to encoded, transformed payloads before queueing. Each packet occupies one
+        /// WebSocket frame, so the peer must accept frames of this size. Sending large packets can grow
+        /// the connection's retained WebSocket write buffer.
+        max_outgoing_message_size(max_outgoing_message_size: usize);
+
+        /// Each session has its own budget, from 1 through `u32::MAX`; an event larger than the budget
+        /// waits for earlier events and blocks later ones.
+        max_pending_event_bytes(max_pending_event_bytes: usize);
+
+        on_session_close_handler_timeout(duration: Duration);
+
+        /// Must match the server namespace codec.
+        packet_codec(packet_codec: WsIoPacketCodec);
+
+        /// Must match the server namespace transformer.
+        packet_transformer(packet_transformer: WsIoPacketTransformer);
+
+        /// Heartbeats can be sent during the ws.io handshake. Set the interval below the server's
+        /// connection idle timeout.
+        ping_interval(duration: Duration);
+
+        /// Sets the maximum duration for waiting for the server ready packet.
+        ///
+        /// This starts after the client handles the server init packet, before its
+        /// init response is queued for sending.
+        ready_packet_timeout(duration: Duration);
+
+        reconnect_delay(delay: Duration);
+
+        websocket_config(websocket_config: WebSocketConfig);
     }
 
     /// Bounds each attempt's transport connection and HTTP upgrade. The ws.io handshake has
     /// separate deadlines.
     pub fn connect_timeout(mut self, duration: impl Into<Option<Duration>>) -> Self {
         self.config.connect_timeout = duration.into();
-        self
-    }
-
-    /// The WebSocket read and write tasks share this shutdown deadline.
-    pub fn disconnect_timeout(mut self, duration: Duration) -> Self {
-        self.config.disconnect_timeout = duration;
-        self
-    }
-
-    pub fn init_handler_timeout(mut self, duration: Duration) -> Self {
-        self.config.init_handler_timeout = duration;
-        self
-    }
-
-    /// Expiry closes a connected WebSocket session still waiting for the server init packet.
-    pub fn init_packet_timeout(mut self, duration: Duration) -> Self {
-        self.config.init_packet_timeout = duration;
-        self
-    }
-
-    /// The limit applies to encoded, transformed payloads before queueing. Each packet occupies one
-    /// WebSocket frame, so the peer must accept frames of this size. Sending large packets can grow
-    /// the connection's retained WebSocket write buffer.
-    pub fn max_outgoing_message_size(mut self, max_outgoing_message_size: usize) -> Self {
-        self.config.max_outgoing_message_size = max_outgoing_message_size;
-        self
-    }
-
-    /// Each session has its own budget, from 1 through `u32::MAX`; an event larger than the budget
-    /// waits for earlier events and blocks later ones.
-    pub fn max_pending_event_bytes(mut self, max_pending_event_bytes: usize) -> Self {
-        self.config.max_pending_event_bytes = max_pending_event_bytes;
         self
     }
 
@@ -176,11 +194,6 @@ impl WsIoClientBuilder {
         self
     }
 
-    pub fn on_session_close_handler_timeout(mut self, duration: Duration) -> Self {
-        self.config.on_session_close_handler_timeout = duration;
-        self
-    }
-
     /// Runs in a session-managed task, so session cancellation drops unfinished work and errors
     /// only produce logs with the `tracing` feature.
     pub fn on_session_ready<H, Fut>(mut self, handler: H) -> Self
@@ -189,39 +202,6 @@ impl WsIoClientBuilder {
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
         self.config.on_session_ready_handler = Some(Box::new(move |session| Box::pin(handler(session))));
-        self
-    }
-
-    /// Must match the server namespace codec.
-    pub fn packet_codec(mut self, packet_codec: WsIoPacketCodec) -> Self {
-        self.config.packet_codec = packet_codec;
-        self
-    }
-
-    /// Must match the server namespace transformer.
-    pub fn packet_transformer(mut self, packet_transformer: WsIoPacketTransformer) -> Self {
-        self.config.packet_transformer = packet_transformer;
-        self
-    }
-
-    /// Heartbeats can be sent during the ws.io handshake. Set the interval below the server's
-    /// connection idle timeout.
-    pub fn ping_interval(mut self, duration: Duration) -> Self {
-        self.config.ping_interval = duration;
-        self
-    }
-
-    /// Sets the maximum duration for waiting for the server ready packet.
-    ///
-    /// This starts after the client handles the server init packet, before its
-    /// init response is queued for sending.
-    pub fn ready_packet_timeout(mut self, duration: Duration) -> Self {
-        self.config.ready_packet_timeout = duration;
-        self
-    }
-
-    pub fn reconnect_delay(mut self, delay: Duration) -> Self {
-        self.config.reconnect_delay = delay;
         self
     }
 
@@ -251,11 +231,6 @@ impl WsIoClientBuilder {
         self.connect_url.set_path(&resolve_path(request_path.as_ref())?);
 
         Ok(self)
-    }
-
-    pub fn websocket_config(mut self, websocket_config: WebSocketConfig) -> Self {
-        self.config.websocket_config = websocket_config;
-        self
     }
 
     pub fn websocket_config_mut<F: FnOnce(&mut WebSocketConfig)>(mut self, f: F) -> Self {
