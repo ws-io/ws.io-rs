@@ -64,7 +64,7 @@ mod tests {
             let slot = Arc::clone(&slot);
             let count = Arc::clone(&count);
             async move {
-                slot.wait_or_spawn(move || async move {
+                slot.wait_or_spawn(async move || {
                     count.fetch_add(1, Ordering::SeqCst);
                     entered_tx.send(()).unwrap();
                     release_rx.await.unwrap();
@@ -74,7 +74,7 @@ mod tests {
         });
 
         timeout(TEST_TIMEOUT, entered_rx).await.unwrap().unwrap();
-        let mut second = Box::pin(slot.wait_or_spawn(|| async { panic!("overlapping operation executed") }));
+        let mut second = Box::pin(slot.wait_or_spawn(async || panic!("overlapping operation executed")));
         assert!(poll!(&mut second).is_pending());
         first.abort();
         assert!(first.await.unwrap_err().is_cancelled());
@@ -85,7 +85,7 @@ mod tests {
         let observed = Arc::clone(&count);
         timeout(
             TEST_TIMEOUT,
-            slot.wait_or_spawn(move || async move {
+            slot.wait_or_spawn(async move || {
                 observed.fetch_add(1, Ordering::SeqCst);
             }),
         )

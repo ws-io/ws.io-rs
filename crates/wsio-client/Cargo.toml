@@ -91,7 +91,7 @@ arc-swap = "1.9.5"
 bytes = "1.12.2"
 derive_more = { version = "2.1.1", features = ["debug"] }
 futures-util = { version = "0.3.34", default-features = false }
-kikiutils = { version = "0.13.2", features = ["atomic-enum-cell"] }
+kikiutils = { version = "1.0.1", features = ["atomic-enum-cell"] }
 num_enum = "0.7.6"
 serde = "1.0.229"
 tokio = { version = "1.54.1", features = ["macros", "rt", "sync", "time"] }

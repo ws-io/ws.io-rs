@@ -126,7 +126,7 @@ pub(super) fn dispatch_request<ReqBody, ResBody: Default, E: Send>(
 }
 
 #[inline]
-#[allow(
+#[expect(
     clippy::unnecessary_wraps,
     reason = "the adapter response must preserve the wrapped service error type"
 )]

@@ -9,7 +9,6 @@ use std::{
 use anyhow::{
     Result,
     anyhow,
-    bail,
 };
 use bytes::Bytes;
 use futures_util::FutureExt;
@@ -42,7 +41,7 @@ use crate::{
 };
 
 #[repr(u8)]
-#[derive(Debug, Eq, IntoPrimitive, PartialEq, TryFromPrimitive)]
+#[derive(Clone, Copy, Debug, Eq, IntoPrimitive, PartialEq, TryFromPrimitive)]
 enum SessionState {
     AwaitingInit,
     AwaitingReady,
@@ -131,14 +130,13 @@ impl WsIoClientSession {
     }
 
     async fn handle_init_packet(self: &Arc<Self>, packet_data: Option<&[u8]>) -> Result<()> {
-        let state = self.state.get();
-        if state == SessionState::AwaitingInit {
-            self.state.try_transition(state, SessionState::Initiating)?;
-        } else {
-            #[cfg(feature = "tracing")]
-            tracing::debug!(?state, "received init packet in invalid client session state");
-            bail!("Received init packet in invalid state: {state:?}");
-        }
+        self.state
+            .try_transition(SessionState::AwaitingInit, SessionState::Initiating)
+            .map_err(|error| {
+                #[cfg(feature = "tracing")]
+                tracing::debug!(state = ?error.actual, "received init packet in invalid client session state");
+                anyhow!("Received init packet in invalid state: {:?}", error.actual)
+            })?;
 
         #[cfg(feature = "tracing")]
         tracing::debug!("received server init packet");
@@ -180,14 +178,13 @@ impl WsIoClientSession {
     }
 
     async fn handle_ready_packet(self: &Arc<Self>) -> Result<()> {
-        let state = self.state.get();
-        if state == SessionState::AwaitingReady {
-            self.state.try_transition(state, SessionState::Ready)?;
-        } else {
-            #[cfg(feature = "tracing")]
-            tracing::debug!(?state, "received ready packet in invalid client session state");
-            bail!("Received ready packet in invalid state: {state:?}");
-        }
+        self.state
+            .try_transition(SessionState::AwaitingReady, SessionState::Ready)
+            .map_err(|error| {
+                #[cfg(feature = "tracing")]
+                tracing::debug!(state = ?error.actual, "received ready packet in invalid client session state");
+                anyhow!("Received ready packet in invalid state: {:?}", error.actual)
+            })?;
 
         #[cfg(feature = "tracing")]
         tracing::debug!("client session is ready");
@@ -250,18 +247,19 @@ impl WsIoClientSession {
 
     #[inline]
     pub(super) fn close(&self) {
-        match self.state.get() {
-            SessionState::Closed | SessionState::Closing => return,
-            _state @ (SessionState::AwaitingInit
+        let Ok(_previous) = self.state.try_update(|state| match state {
+            SessionState::Closed | SessionState::Closing => None,
+            SessionState::AwaitingInit
             | SessionState::AwaitingReady
             | SessionState::Created
             | SessionState::Initiating
-            | SessionState::Ready) => {
-                #[cfg(feature = "tracing")]
-                tracing::debug!(state = ?_state, "closing client session");
-                self.state.store(SessionState::Closing);
-            },
-        }
+            | SessionState::Ready => Some(SessionState::Closing),
+        }) else {
+            return;
+        };
+
+        #[cfg(feature = "tracing")]
+        tracing::debug!(state = ?_previous, "closing client session");
 
         // Revoke event dispatch and managed tasks before waiting for transport shutdown.
         self.cancel_token.cancel();
@@ -536,6 +534,10 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    #[expect(
+        closure_returning_async_block,
+        reason = "an async closure would borrow its captures, which the `Fn -> Fut` bound rejects"
+    )]
     async fn init_handler_failure_and_timeout_never_publish_ready_or_a_response() {
         for stalls in [false, true] {
             let (session, mut messages, _) = new_session(|builder| {
@@ -633,7 +635,7 @@ mod tests {
         let (session, _, _) = new_session(|builder| {
             builder
                 .on_session_close_handler_timeout(Duration::from_secs(1))
-                .on_session_close(|_| async {
+                .on_session_close(async |_| {
                     pending::<()>().await;
                     Ok(())
                 })
@@ -648,7 +650,7 @@ mod tests {
         let (ready_tx, mut ready_rx) = tokio::sync::mpsc::unbounded_channel();
         let (session, mut messages, _) = new_session(|builder| {
             builder
-                .with_init_handler(|_, data: Option<u32>| async move {
+                .with_init_handler(async move |_, data: Option<u32>| {
                     assert_eq!(data, Some(7));
                     Ok(Some(8_u32))
                 })

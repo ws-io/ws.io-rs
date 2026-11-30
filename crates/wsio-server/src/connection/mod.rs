@@ -21,15 +21,13 @@ use anyhow::{
     bail,
 };
 use bytes::Bytes;
+use foldhash::HashSet;
 use futures_util::FutureExt;
 use http::{
     HeaderMap,
     Uri,
 };
-use kikiutils::{
-    atomic::enum_cell::AtomicEnumCell,
-    types::fx_collections::FxHashSet,
-};
+use kikiutils::atomic::enum_cell::AtomicEnumCell;
 use num_enum::{
     IntoPrimitive,
     TryFromPrimitive,
@@ -72,7 +70,7 @@ use crate::{
 };
 
 #[repr(u8)]
-#[derive(Debug, Eq, IntoPrimitive, PartialEq, TryFromPrimitive)]
+#[derive(Clone, Copy, Debug, Eq, IntoPrimitive, PartialEq, TryFromPrimitive)]
 enum ConnectionState {
     Activating,
     AwaitingInit,
@@ -93,7 +91,7 @@ pub struct WsIoServerConnection {
     headers: HeaderMap,
     id: u64,
     init_timeout_task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
-    joined_rooms: parking_lot::Mutex<FxHashSet<String>>,
+    joined_rooms: parking_lot::Mutex<HashSet<String>>,
     message_tx: tokio::sync::mpsc::Sender<Arc<Message>>,
     namespace: Arc<WsIoServerNamespace>,
     on_close_handler: tokio::sync::Mutex<Option<BoxAsyncUnaryResultHandler<Self>>>,
@@ -205,7 +203,7 @@ impl WsIoServerConnection {
                 headers,
                 id,
                 init_timeout_task: tokio::sync::Mutex::new(None),
-                joined_rooms: parking_lot::Mutex::new(FxHashSet::default()),
+                joined_rooms: parking_lot::Mutex::new(HashSet::default()),
                 message_tx,
                 namespace,
                 on_close_handler: tokio::sync::Mutex::new(None),
@@ -235,19 +233,18 @@ impl WsIoServerConnection {
     }
 
     async fn handle_init_packet(self: &Arc<Self>, packet_data: Option<&[u8]>) -> Result<()> {
-        let state = self.state.get();
-        if state == ConnectionState::AwaitingInit {
-            self.state.try_transition(state, ConnectionState::Initiating)?;
-        } else {
-            #[cfg(feature = "tracing")]
-            tracing::debug!(
-                connection_id = self.id,
-                ?state,
-                "received init packet in invalid server connection state"
-            );
+        self.state
+            .try_transition(ConnectionState::AwaitingInit, ConnectionState::Initiating)
+            .map_err(|error| {
+                #[cfg(feature = "tracing")]
+                tracing::debug!(
+                    connection_id = self.id,
+                    state = ?error.actual,
+                    "received init packet in invalid server connection state"
+                );
 
-            bail!("Received init packet in invalid state: {state:?}");
-        }
+                anyhow!("Received init packet in invalid state: {:?}", error.actual)
+            })?;
 
         #[cfg(feature = "tracing")]
         tracing::debug!(connection_id = self.id, "received client init packet");
@@ -546,18 +543,19 @@ impl WsIoServerConnection {
     /// automatically. Event dispatch and managed tasks are signaled to stop immediately.
     /// This method does not wait for transport shutdown or connection cleanup.
     pub fn close(&self) {
-        match self.state.get() {
-            ConnectionState::Closed | ConnectionState::Closing => return,
-            _state @ (ConnectionState::Activating
+        let Ok(_previous) = self.state.try_update(|state| match state {
+            ConnectionState::Closed | ConnectionState::Closing => None,
+            ConnectionState::Activating
             | ConnectionState::AwaitingInit
             | ConnectionState::Created
             | ConnectionState::Initiating
-            | ConnectionState::Ready) => {
-                #[cfg(feature = "tracing")]
-                tracing::debug!(connection_id = self.id, state = ?_state, "closing server connection");
-                self.state.store(ConnectionState::Closing);
-            },
-        }
+            | ConnectionState::Ready => Some(ConnectionState::Closing),
+        }) else {
+            return;
+        };
+
+        #[cfg(feature = "tracing")]
+        tracing::debug!(connection_id = self.id, state = ?_previous, "closing server connection");
 
         // Revoke event dispatch and managed tasks before waiting for transport shutdown.
         self.cancel_token.cancel();
@@ -947,6 +945,10 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    #[expect(
+        closure_returning_async_block,
+        reason = "an async closure would borrow its captures, which the `Fn -> Fut` bound rejects"
+    )]
     async fn setup_errors_and_timeouts_do_not_register_connections() {
         // Every awaited setup phase has its own failure/timeout boundary.
         for stage in [
@@ -1017,7 +1019,7 @@ mod tests {
     #[tokio::test]
     async fn closing_inside_middleware_cannot_resurrect_connection() {
         let (_server, connection, mut messages, _) = new_connection(|builder| {
-            builder.with_middleware(|connection| async move {
+            builder.with_middleware(async move |connection| {
                 connection.close();
                 Ok(())
             })
@@ -1109,7 +1111,7 @@ mod tests {
             new_connection(|builder| builder.on_close_handler_timeout(Duration::from_secs(1)));
 
         connection
-            .on_close(|_| async {
+            .on_close(async |_| {
                 pending::<()>().await;
                 Ok(())
             })
@@ -1128,7 +1130,7 @@ mod tests {
         let (ready_tx, mut ready_rx) = tokio::sync::mpsc::unbounded_channel();
         let (_server, connection, mut messages, _) = new_connection(|builder| {
             builder
-                .with_init_request(|_| async { Ok(Some(7_u32)) })
+                .with_init_request(async |_| Ok(Some(7_u32)))
                 .with_init_response(move |_, data: Option<u32>| {
                     let order = Arc::clone(&init_order);
                     async move {

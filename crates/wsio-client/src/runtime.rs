@@ -57,7 +57,7 @@ use crate::{
 };
 
 #[repr(u8)]
-#[derive(Debug, Eq, IntoPrimitive, PartialEq, TryFromPrimitive)]
+#[derive(Clone, Copy, Debug, Eq, IntoPrimitive, PartialEq, TryFromPrimitive)]
 enum RuntimeStatus {
     Running,
     Stopped,

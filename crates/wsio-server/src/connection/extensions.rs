@@ -6,18 +6,18 @@ use std::{
     sync::Arc,
 };
 
-use kikiutils::types::fx_collections::FxHashMap;
+use foldhash::HashMap;
 
 #[derive(Debug)]
 pub struct ConnectionExtensions {
-    inner: parking_lot::RwLock<FxHashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
+    inner: parking_lot::RwLock<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
 }
 
 impl ConnectionExtensions {
     #[inline]
     pub(super) fn new() -> Self {
         Self {
-            inner: parking_lot::RwLock::new(FxHashMap::default()),
+            inner: parking_lot::RwLock::new(HashMap::default()),
         }
     }
 

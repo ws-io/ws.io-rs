@@ -24,8 +24,8 @@ use std::{
 
 use anyhow::Result;
 use bytes::Bytes;
+use foldhash::HashMap;
 use futures_util::FutureExt;
-use kikiutils::types::fx_collections::FxHashMap;
 use serde::de::DeserializeOwned;
 use tokio::select;
 use tokio_util::sync::CancellationToken;
@@ -52,7 +52,7 @@ enum HandlerSnapshot<C> {
 struct EventEntry<C> {
     data_decoder: DataDecoder,
     data_type_id: TypeId,
-    handlers: parking_lot::RwLock<FxHashMap<u32, Handler<C>>>,
+    handlers: parking_lot::RwLock<HashMap<u32, Handler<C>>>,
 }
 
 impl<C> FmtDebug for EventEntry<C> {
@@ -77,7 +77,7 @@ impl<C> FmtDebug for EventEntry<C> {
 
 #[derive(Debug)]
 pub struct WsIoEventRegistry<C: Send + Sync + 'static> {
-    event_entries: parking_lot::RwLock<FxHashMap<String, Arc<EventEntry<C>>>>,
+    event_entries: parking_lot::RwLock<HashMap<String, Arc<EventEntry<C>>>>,
     next_handler_id: AtomicU32,
 }
 
@@ -91,7 +91,7 @@ impl<C: Send + Sync + 'static> WsIoEventRegistry<C> {
     #[inline]
     pub fn new() -> Self {
         Self {
-            event_entries: parking_lot::RwLock::new(FxHashMap::default()),
+            event_entries: parking_lot::RwLock::new(HashMap::default()),
             next_handler_id: AtomicU32::new(0),
         }
     }
@@ -226,6 +226,9 @@ impl<C: Send + Sync + 'static> WsIoEventRegistry<C> {
         }
     }
 
+    /// # Panics
+    ///
+    /// Panics if `event` is empty or was already registered with a different `D`.
     #[inline]
     pub fn on<H, Fut, D>(&self, event: impl AsRef<str>, handler: H) -> u32
     where
@@ -251,7 +254,7 @@ impl<C: Send + Sync + 'static> WsIoEventRegistry<C> {
             Entry::Vacant(vacant) => vacant.insert(Arc::new(EventEntry {
                 data_decoder: decode_data_as_any_arc::<D>,
                 data_type_id,
-                handlers: parking_lot::RwLock::new(FxHashMap::default()),
+                handlers: parking_lot::RwLock::new(HashMap::default()),
             })),
         };
 
@@ -268,7 +271,7 @@ impl<C: Send + Sync + 'static> WsIoEventRegistry<C> {
 
                 Box::pin(handler(
                     connection,
-                    #[allow(clippy::expect_used)]
+                    #[expect(clippy::expect_used, reason = "the type id was checked above")]
                     data.downcast()
                         .expect("data type id matched handler registration but Arc::downcast failed"),
                 ))
@@ -351,21 +354,21 @@ mod tests {
     #[test]
     fn registration_rejects_empty_keys_and_type_conflicts_until_handlers_are_removed() {
         let registry = WsIoEventRegistry::<()>::new();
-        assert!(catch_unwind(AssertUnwindSafe(|| registry.on("", |_, _: Arc<()>| async { Ok(()) }))).is_err());
-        registry.on("e", |_, _: Arc<u32>| async { Ok(()) });
+        assert!(catch_unwind(AssertUnwindSafe(|| registry.on("", async |_, _: Arc<()>| { Ok(()) }))).is_err());
+        registry.on("e", async |_, _: Arc<u32>| Ok(()));
         assert!(
             catch_unwind(AssertUnwindSafe(
-                || registry.on("e", |_, _: Arc<String>| async { Ok(()) })
+                || registry.on("e", async |_, _: Arc<String>| { Ok(()) })
             ))
             .is_err()
         );
 
         // Removing every handler releases the payload type, so registering another type must not panic.
         registry.off("e");
-        registry.on("e", |_, _: Arc<String>| async { Ok(()) });
-        let id = registry.on("other", |_, _: Arc<()>| async { Ok(()) });
+        registry.on("e", async |_, _: Arc<String>| Ok(()));
+        let id = registry.on("other", async |_, _: Arc<()>| Ok(()));
         registry.off_by_handler_id("other", id);
-        registry.on("other", |_, _: Arc<String>| async { Ok(()) });
+        registry.on("other", async |_, _: Arc<String>| Ok(()));
     }
 
     #[tokio::test]
@@ -373,12 +376,12 @@ mod tests {
         let registry = WsIoEventRegistry::<AtomicUsize>::new();
         let count = Arc::new(AtomicUsize::new(0));
         let cancel = CancellationToken::new();
-        let first = registry.on("e", |ctx, _: Arc<u32>| async move {
+        let first = registry.on("e", async move |ctx, _: Arc<u32>| {
             ctx.fetch_add(1, Ordering::SeqCst);
             Ok(())
         });
 
-        registry.on("e", |ctx, _: Arc<u32>| async move {
+        registry.on("e", async move |ctx, _: Arc<u32>| {
             ctx.fetch_add(10, Ordering::SeqCst);
             Ok(())
         });
@@ -424,7 +427,7 @@ mod tests {
                 });
 
                 for _ in 1..handlers {
-                    registry.on("e", |ctx, _: Arc<()>| async move {
+                    registry.on("e", async move |ctx, _: Arc<()>| {
                         ctx.fetch_add(1, Ordering::SeqCst);
                         Ok(())
                     });
@@ -471,7 +474,7 @@ mod tests {
         }
 
         registry.off("e");
-        registry.on("e", |ctx, _: Arc<()>| async move {
+        registry.on("e", async move |ctx, _: Arc<()>| {
             ctx.fetch_add(100, Ordering::SeqCst);
             Ok(())
         });

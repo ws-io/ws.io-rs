@@ -8,6 +8,8 @@ use anyhow::{
     Result,
     anyhow,
 };
+use dashmap::DashMap;
+use foldhash::fast::RandomState;
 use futures_util::{
     SinkExt,
     StreamExt,
@@ -21,10 +23,7 @@ use hyper::upgrade::{
     Upgraded,
 };
 use hyper_util::rt::TokioIo;
-use kikiutils::{
-    atomic::enum_cell::AtomicEnumCell,
-    types::fx_collections::FxDashMap,
-};
+use kikiutils::atomic::enum_cell::AtomicEnumCell;
 use num_enum::{
     IntoPrimitive,
     TryFromPrimitive,
@@ -74,7 +73,7 @@ use crate::{
 };
 
 #[repr(u8)]
-#[derive(Debug, Eq, IntoPrimitive, PartialEq, TryFromPrimitive)]
+#[derive(Clone, Copy, Debug, Eq, IntoPrimitive, PartialEq, TryFromPrimitive)]
 enum NamespaceStatus {
     Running,
     Stopped,
@@ -85,9 +84,9 @@ enum NamespaceStatus {
 pub struct WsIoServerNamespace {
     pub(crate) cancel_token: CancellationToken,
     pub(crate) config: WsIoServerNamespaceConfig,
-    connections: FxDashMap<u64, Arc<WsIoServerConnection>>,
+    connections: DashMap<u64, Arc<WsIoServerConnection>, RandomState>,
     connection_task_tracker: parking_lot::Mutex<TaskTracker>,
-    rooms: FxDashMap<String, RoaringTreemap>,
+    rooms: DashMap<String, RoaringTreemap, RandomState>,
     runtime: Weak<WsIoServerRuntime>,
     shutdown_completion: Arc<WsIoLifecycleCompletionSlot>,
     status: AtomicEnumCell<NamespaceStatus>,
@@ -98,9 +97,9 @@ impl WsIoServerNamespace {
         Arc::new(Self {
             cancel_token: CancellationToken::new(),
             config,
-            connections: FxDashMap::default(),
+            connections: DashMap::default(),
             connection_task_tracker: parking_lot::Mutex::new(TaskTracker::new()),
-            rooms: FxDashMap::default(),
+            rooms: DashMap::default(),
             runtime: Arc::downgrade(runtime),
             shutdown_completion: Arc::new(WsIoLifecycleCompletionSlot::default()),
             status: AtomicEnumCell::new(NamespaceStatus::Running),

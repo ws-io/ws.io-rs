@@ -13,11 +13,9 @@ use anyhow::{
     Result,
     bail,
 };
+use foldhash::HashMap;
 use futures_util::future::join_all;
-use kikiutils::{
-    atomic::enum_cell::AtomicEnumCell,
-    types::fx_collections::FxHashMap,
-};
+use kikiutils::atomic::enum_cell::AtomicEnumCell;
 use num_enum::{
     IntoPrimitive,
     TryFromPrimitive,
@@ -37,7 +35,7 @@ use crate::{
 };
 
 #[repr(u8)]
-#[derive(Debug, Eq, IntoPrimitive, PartialEq, TryFromPrimitive)]
+#[derive(Clone, Copy, Debug, Eq, IntoPrimitive, PartialEq, TryFromPrimitive)]
 pub(crate) enum WsIoServerRuntimeStatus {
     Running,
     Stopped,
@@ -48,7 +46,7 @@ pub(crate) enum WsIoServerRuntimeStatus {
 pub(crate) struct WsIoServerRuntime {
     pub(crate) config: WsIoServerConfig,
     connection_count: AtomicUsize,
-    namespaces: parking_lot::RwLock<FxHashMap<String, Arc<WsIoServerNamespace>>>,
+    namespaces: parking_lot::RwLock<HashMap<String, Arc<WsIoServerNamespace>>>,
     shutdown_completion: Arc<WsIoLifecycleCompletionSlot>,
     pub(crate) status: AtomicEnumCell<WsIoServerRuntimeStatus>,
 }
@@ -58,7 +56,7 @@ impl WsIoServerRuntime {
         Arc::new(Self {
             config,
             connection_count: AtomicUsize::new(0),
-            namespaces: parking_lot::RwLock::new(FxHashMap::default()),
+            namespaces: parking_lot::RwLock::new(HashMap::default()),
             shutdown_completion: Arc::new(WsIoLifecycleCompletionSlot::default()),
             status: AtomicEnumCell::new(WsIoServerRuntimeStatus::Running),
         })
