@@ -28,10 +28,8 @@ use crate::{
     namespace::WsIoServerNamespace,
 };
 
-// Constants/Statics
 pub(crate) const TEST_TIMEOUT: Duration = Duration::from_secs(2);
 
-// Structs
 #[derive(Debug, Default)]
 pub(crate) struct TestBody(pub(crate) Option<Bytes>);
 
@@ -43,8 +41,6 @@ impl Body for TestBody {
         Poll::Ready(self.0.take().map(|bytes| Ok(Frame::data(bytes))))
     }
 }
-
-// Functions
 
 /// Reports that it started, then stays pending while holding `alive` until dropped.
 pub(crate) async fn park_until_dropped(

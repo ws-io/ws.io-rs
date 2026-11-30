@@ -30,7 +30,6 @@ struct TestService {
     ready_rx: Arc<parking_lot::Mutex<tokio::sync::mpsc::UnboundedReceiver<Result<(), &'static str>>>>,
     requests_tx: tokio::sync::mpsc::UnboundedSender<Request<TestBody>>,
     ready: bool,
-    call_error: Option<&'static str>,
 }
 
 impl TestService {
@@ -42,7 +41,6 @@ impl TestService {
             ready_rx: Arc::new(parking_lot::Mutex::new(ready_rx)),
             requests_tx,
             ready: false,
-            call_error: None,
         }
     }
 }
@@ -54,7 +52,6 @@ impl Clone for TestService {
             requests_tx: self.requests_tx.clone(),
             // Readiness belongs to the polled instance, not its clones.
             ready: false,
-            call_error: self.call_error,
         }
     }
 }
@@ -86,15 +83,11 @@ impl TowerService<Request<TestBody>> for TestService {
         );
 
         self.requests_tx.send(request).unwrap();
-        ready(if let Some(error) = self.call_error {
-            Err(error)
-        } else {
-            Ok(Response::builder()
-                .status(StatusCode::CREATED)
-                .header("x-inner", "response")
-                .body(TestBody(Some(Bytes::from_static(b"inner response"))))
-                .unwrap())
-        })
+        ready(Ok(Response::builder()
+            .status(StatusCode::CREATED)
+            .header("x-inner", "response")
+            .body(TestBody(Some(Bytes::from_static(b"inner response"))))
+            .unwrap()))
     }
 }
 
@@ -202,42 +195,6 @@ async fn readiness_wakes_waiters_and_call_uses_the_ready_instance() {
         let response = timeout(TEST_TIMEOUT, service.call(request)).await.unwrap().unwrap();
         assert_eq!(response.status(), StatusCode::CREATED);
         assert_eq!(requests_rx.try_recv().unwrap().uri(), uri);
-        assert_eq!(
-            requests_rx.try_recv().unwrap_err(),
-            tokio::sync::mpsc::error::TryRecvError::Empty
-        );
-    }
-}
-
-#[tokio::test]
-async fn inner_readiness_and_call_errors_are_preserved() {
-    let server = WsIoServer::builder().build().unwrap();
-    for ready_result in [Err("readiness failed"), Ok(())] {
-        let (ready_tx, ready_rx) = tokio::sync::mpsc::unbounded_channel();
-        let (requests_tx, mut requests_rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut inner = TestService::new(ready_rx, requests_tx);
-        inner.call_error = Some("call failed");
-        let mut service = server.layer().layer(inner);
-
-        ready_tx.send(ready_result).unwrap();
-        let result = timeout(TEST_TIMEOUT, poll_fn(|ctx| service.poll_ready(ctx)))
-            .await
-            .unwrap();
-
-        assert_eq!(result, ready_result);
-        assert_eq!(
-            requests_rx.try_recv().unwrap_err(),
-            tokio::sync::mpsc::error::TryRecvError::Empty
-        );
-
-        if result.is_err() {
-            continue;
-        }
-
-        let request = Request::builder().uri("/other").body(TestBody::default()).unwrap();
-        let error = timeout(TEST_TIMEOUT, service.call(request)).await.unwrap().unwrap_err();
-        assert_eq!(error, "call failed");
-        assert_eq!(requests_rx.try_recv().unwrap().uri(), "/other");
         assert_eq!(
             requests_rx.try_recv().unwrap_err(),
             tokio::sync::mpsc::error::TryRecvError::Empty

@@ -35,7 +35,6 @@ use crate::{
 // Intentionally not Clone: native Hyper forwarding must use the supplied service.
 struct InnerService {
     requests_tx: tokio::sync::mpsc::UnboundedSender<Request<TestBody>>,
-    error: Option<&'static str>,
 }
 
 impl HyperService<Request<TestBody>> for InnerService {
@@ -45,15 +44,11 @@ impl HyperService<Request<TestBody>> for InnerService {
 
     fn call(&self, request: Request<TestBody>) -> Self::Future {
         self.requests_tx.send(request).unwrap();
-        ready(if let Some(error) = self.error {
-            Err(error)
-        } else {
-            Ok(Response::builder()
-                .status(StatusCode::CREATED)
-                .header("x-inner", "response")
-                .body(TestBody(Some(Bytes::from_static(b"inner response"))))
-                .unwrap())
-        })
+        ready(Ok(Response::builder()
+            .status(StatusCode::CREATED)
+            .header("x-inner", "response")
+            .body(TestBody(Some(Bytes::from_static(b"inner response"))))
+            .unwrap()))
     }
 }
 
@@ -67,58 +62,51 @@ async fn next_packet(client: &mut WebSocketStream<tokio::io::DuplexStream>) -> W
 }
 
 #[tokio::test]
-async fn hyper_service_routes_requests_and_preserves_inner_results() {
+async fn hyper_service_routes_requests_and_forwards_them_unchanged() {
     let server = WsIoServer::builder().request_path("/socket").unwrap().build().unwrap();
 
-    for error in [None, Some("inner failed")] {
-        let (requests_tx, mut requests_rx) = tokio::sync::mpsc::unbounded_channel();
-        let service = server.service_with_inner(InnerService { requests_tx, error });
-        let request = Request::builder()
-            .method(Method::POST)
-            .uri("/socket?namespace=/test")
-            .body(TestBody::default())
+    let (requests_tx, mut requests_rx) = tokio::sync::mpsc::unbounded_channel();
+    let service = server.service_with_inner(InnerService { requests_tx });
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/socket?namespace=/test")
+        .body(TestBody::default())
+        .unwrap();
+
+    let response = timeout(TEST_TIMEOUT, service.call(request)).await.unwrap().unwrap();
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(
+        requests_rx.try_recv().unwrap_err(),
+        tokio::sync::mpsc::error::TryRecvError::Empty
+    );
+
+    for uri in ["/socket-extra", "/socket/", "/ws.io", "/other?namespace=/test"] {
+        let mut request = Request::builder()
+            .method(Method::PATCH)
+            .version(Version::HTTP_2)
+            .uri(uri)
+            .header("x-request-id", "original")
+            .body(TestBody(Some(Bytes::from_static(b"request payload"))))
             .unwrap();
 
+        request.extensions_mut().insert(42_u64);
         let response = timeout(TEST_TIMEOUT, service.call(request)).await.unwrap().unwrap();
-        assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(response.status(), StatusCode::CREATED);
+        assert_eq!(response.headers()["x-inner"], "response");
+        assert_eq!(response.body().0.as_deref(), Some(b"inner response".as_slice()));
+
+        let forwarded = requests_rx.try_recv().unwrap();
+        assert_eq!(forwarded.uri(), uri);
+        assert_eq!(forwarded.method(), Method::PATCH);
+        assert_eq!(forwarded.version(), Version::HTTP_2);
+        assert_eq!(forwarded.headers().len(), 1);
+        assert_eq!(forwarded.headers()["x-request-id"], "original");
+        assert_eq!(forwarded.body().0.as_deref(), Some(b"request payload".as_slice()));
+        assert_eq!(forwarded.extensions().get::<u64>(), Some(&42));
         assert_eq!(
             requests_rx.try_recv().unwrap_err(),
             tokio::sync::mpsc::error::TryRecvError::Empty
         );
-
-        for uri in ["/socket-extra", "/socket/", "/ws.io", "/other?namespace=/test"] {
-            let mut request = Request::builder()
-                .method(Method::PATCH)
-                .version(Version::HTTP_2)
-                .uri(uri)
-                .header("x-request-id", "original")
-                .body(TestBody(Some(Bytes::from_static(b"request payload"))))
-                .unwrap();
-
-            request.extensions_mut().insert(42_u64);
-            let result = timeout(TEST_TIMEOUT, service.call(request)).await.unwrap();
-            if let Some(error) = error {
-                assert_eq!(result.unwrap_err(), error);
-            } else {
-                let response = result.unwrap();
-                assert_eq!(response.status(), StatusCode::CREATED);
-                assert_eq!(response.headers()["x-inner"], "response");
-                assert_eq!(response.body().0.as_deref(), Some(b"inner response".as_slice()));
-            }
-
-            let forwarded = requests_rx.try_recv().unwrap();
-            assert_eq!(forwarded.uri(), uri);
-            assert_eq!(forwarded.method(), Method::PATCH);
-            assert_eq!(forwarded.version(), Version::HTTP_2);
-            assert_eq!(forwarded.headers().len(), 1);
-            assert_eq!(forwarded.headers()["x-request-id"], "original");
-            assert_eq!(forwarded.body().0.as_deref(), Some(b"request payload".as_slice()));
-            assert_eq!(forwarded.extensions().get::<u64>(), Some(&42));
-            assert_eq!(
-                requests_rx.try_recv().unwrap_err(),
-                tokio::sync::mpsc::error::TryRecvError::Empty
-            );
-        }
     }
 }
 

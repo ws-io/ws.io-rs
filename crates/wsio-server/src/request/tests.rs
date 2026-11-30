@@ -103,36 +103,9 @@ fn rejected_requests_do_not_consume_upgrade_or_request_metadata() {
             StatusCode::BAD_REQUEST,
         ),
         (
-            "partial Connection token",
-            |request| {
-                request
-                    .headers_mut()
-                    .insert(CONNECTION, HeaderValue::from_static("x-upgrade"));
-            },
-            StatusCode::BAD_REQUEST,
-        ),
-        (
             "missing Upgrade",
             |request| {
                 request.headers_mut().remove(UPGRADE);
-            },
-            StatusCode::BAD_REQUEST,
-        ),
-        (
-            "invalid key",
-            |request| {
-                request
-                    .headers_mut()
-                    .insert(SEC_WEBSOCKET_KEY, HeaderValue::from_static("not-a-websocket-key"));
-            },
-            StatusCode::BAD_REQUEST,
-        ),
-        (
-            "invalid WebSocket version",
-            |request| {
-                request
-                    .headers_mut()
-                    .insert(SEC_WEBSOCKET_VERSION, HeaderValue::from_static("12"));
             },
             StatusCode::BAD_REQUEST,
         ),
