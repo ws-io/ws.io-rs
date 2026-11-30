@@ -210,7 +210,6 @@ impl PendingEventBudget {
     }
 
     /// An event above the budget acquires all permits, waiting for earlier events and blocking later ones.
-    #[expect(clippy::missing_panics_doc, reason = "the semaphore is never closed")]
     pub async fn acquire(&self, size: usize) -> OwnedSemaphorePermit {
         let permits = u32::try_from(size).unwrap_or(u32::MAX).min(self.max_bytes);
         Arc::clone(&self.semaphore)

@@ -81,12 +81,13 @@ impl WsIoServerNamespaceBuilder {
         self
     }
 
-    /// Normalizes the path with [`resolve_path`].
+    /// Normalizes the path: segments may contain only ASCII letters, digits, `-`, `_`, and `.`,
+    /// excluding `.` and `..`; empty segments are dropped.
     ///
     /// # Errors
     ///
-    /// Rejects invalid paths or [transport settings](crate::core::transport::validate_transport_config),
-    /// duplicate registrations, and registrations on a stopped server.
+    /// Rejects invalid paths, transport settings that [`WsIoServerBuilder::build`](crate::WsIoServerBuilder::build)
+    /// would reject, duplicate registrations, and registrations on a stopped server.
     pub fn register(mut self) -> WsIoResult<Arc<WsIoServerNamespace>> {
         self.config.path = resolve_path(&self.config.path)?;
         self.config.settings.validate()?;

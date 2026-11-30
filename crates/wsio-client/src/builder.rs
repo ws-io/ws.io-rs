@@ -156,7 +156,8 @@ impl WsIoClientBuilder {
         self
     }
 
-    /// Each session enforces its own [`PendingEventBudget`](crate::core::transport::PendingEventBudget).
+    /// Each session has its own budget, from 1 through `u32::MAX`; an event larger than the budget
+    /// waits for earlier events and blocks later ones.
     pub fn max_pending_event_bytes(mut self, max_pending_event_bytes: usize) -> Self {
         self.config.max_pending_event_bytes = max_pending_event_bytes;
         self
@@ -243,8 +244,9 @@ impl WsIoClientBuilder {
         self
     }
 
-    /// Normalizes the WebSocket HTTP request path with [`resolve_path`]. The namespace still comes
-    /// from the original URL.
+    /// Sets the WebSocket HTTP request path; the namespace still comes from the original URL.
+    /// Segments may contain only ASCII letters, digits, `-`, `_`, and `.`, excluding `.` and `..`;
+    /// empty segments are dropped.
     pub fn request_path(mut self, request_path: impl AsRef<str>) -> WsIoResult<Self> {
         self.connect_url.set_path(&resolve_path(request_path.as_ref())?);
 

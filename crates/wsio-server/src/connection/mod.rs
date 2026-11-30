@@ -607,7 +607,7 @@ impl WsIoServerConnection {
     ///
     /// Requires a ready connection and an open send queue, and propagates
     /// [packet creation](crate::core::packet::WsIoPacket::from_event_data) and
-    /// [transport encoding](crate::core::transport::encode_packet_to_message) errors.
+    /// codec, transformer, and `max_outgoing_message_size` errors.
     pub async fn emit<D: Serialize>(&self, event: impl AsRef<str>, data: Option<&D>) -> WsIoResult<()> {
         let message = self.namespace.encode_event_message(event.as_ref(), data).await?;
         self.emit_event_message(message).await

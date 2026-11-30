@@ -40,14 +40,16 @@ impl WsIoServerBuilder {
 
     /// # Errors
     ///
-    /// Rejects settings that fail [`validate_transport_config`](crate::core::transport::validate_transport_config).
+    /// Rejects an out-of-range channel capacity or byte limit, or a `max_write_buffer_size` that cannot
+    /// hold `write_buffer_size` plus one maximum outgoing message and frame overhead.
     pub fn build(self) -> WsIoResult<WsIoServer> {
         self.config.settings.validate()?;
 
         Ok(WsIoServer(WsIoServerRuntime::new(self.config)))
     }
 
-    /// Normalizes the configured path with [`resolve_path`]. Adapters match incoming URI paths exactly.
+    /// Segments may contain only ASCII letters, digits, `-`, `_`, and `.`, excluding `.` and `..`;
+    /// empty segments are dropped. Adapters match incoming URI paths exactly.
     pub fn request_path(mut self, request_path: impl AsRef<str>) -> WsIoResult<Self> {
         self.config.request_path = resolve_path(request_path.as_ref())?;
         Ok(self)

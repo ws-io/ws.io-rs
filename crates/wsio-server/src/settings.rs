@@ -137,8 +137,8 @@ macro_rules! builder_settings_setters {
             /// retained per connection.
             max_outgoing_message_size(max_outgoing_message_size: usize);
 
-            /// [Per-connection byte budget](crate::core::transport::PendingEventBudget)
-            /// from 1 through `u32::MAX`.
+            /// Per-connection budget for received events awaiting dispatch, from 1 through `u32::MAX`;
+            /// an event larger than the budget waits for earlier events and blocks later ones.
             max_pending_event_bytes(max_pending_event_bytes: usize);
 
             middleware_execution_timeout(duration: Duration);
@@ -153,7 +153,8 @@ macro_rules! builder_settings_setters {
             /// Applies to complete encoded packets. Clients must use the same transformer.
             packet_transformer(packet_transformer: WsIoPacketTransformer);
 
-            /// The server starts with [`default_websocket_config`](crate::core::transport::default_websocket_config).
+            /// Defaults to 8 KiB read and write buffers, an 8 MiB frame limit, a 16 MiB message limit, and
+            /// a write buffer limit that fits the default outgoing message size.
             websocket_config(websocket_config: WebSocketConfig);
         }
 
