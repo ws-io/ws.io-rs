@@ -373,8 +373,8 @@ impl WsIoServerConnection {
 
         // Closing rejects new joins; taking the same lock also waits for accepted joins to finish both index updates.
         let joined_rooms = mem::take(&mut *self.joined_rooms.lock());
-        for room_name in &joined_rooms {
-            self.namespace.remove_connection_id_from_room(room_name, self.id);
+        for room_name in joined_rooms {
+            self.namespace.remove_connection_id_from_room(&room_name, self.id);
         }
 
         let init_timeout_task = self.init_timeout_task.lock().take();
@@ -471,30 +471,32 @@ impl WsIoServerConnection {
             None
         };
 
-        self.state
-            .try_transition(ConnectionState::Created, ConnectionState::AwaitingInit)
-            .map_err(|error| WsIoError::invalid_state("init connection", error.actual))?;
+        {
+            // Publish the watchdog before a concurrent Init response can take its handle.
+            let mut init_timeout_task = self.init_timeout_task.lock();
+            self.state
+                .try_transition(ConnectionState::Created, ConnectionState::AwaitingInit)
+                .map_err(|error| WsIoError::invalid_state("init connection", error.actual))?;
 
-        let connection = Arc::clone(self);
-        let init_timeout_task = tokio::task::spawn(async move {
-            sleep(connection.namespace.config.settings.init_response_timeout).await;
-            // Excludes `handle_init_packet`, which leaves AwaitingInit through the same atomic transition.
-            if connection
-                .state
-                .try_transition(ConnectionState::AwaitingInit, ConnectionState::Closing)
-                .is_ok()
-            {
-                #[cfg(feature = "tracing")]
-                tracing::warn!(
-                    connection_id = connection.id,
-                    "timed out waiting for client init response packet"
-                );
+            let connection = Arc::clone(self);
+            *init_timeout_task = Some(tokio::task::spawn(async move {
+                sleep(connection.namespace.config.settings.init_response_timeout).await;
+                // Excludes `handle_init_packet`, which leaves AwaitingInit through the same atomic transition.
+                if connection
+                    .state
+                    .try_transition(ConnectionState::AwaitingInit, ConnectionState::Closing)
+                    .is_ok()
+                {
+                    #[cfg(feature = "tracing")]
+                    tracing::warn!(
+                        connection_id = connection.id,
+                        "timed out waiting for client init response packet"
+                    );
 
-                connection.close_transport(ConnectionState::AwaitingInit);
-            }
-        });
-
-        *self.init_timeout_task.lock() = Some(init_timeout_task);
+                    connection.close_transport(ConnectionState::AwaitingInit);
+                }
+            }));
+        }
 
         self.send_packet(&WsIoPacket::new_init(init_request_data)).await
     }
@@ -669,8 +671,10 @@ impl WsIoServerConnection {
             let room_name = room_name.as_ref();
             {
                 let mut joined_rooms = self.joined_rooms.lock();
-                self.namespace.remove_connection_id_from_room(room_name, self.id);
-                joined_rooms.remove(room_name);
+                // Cleanup can take the local set before it removes the namespace memberships.
+                if joined_rooms.remove(room_name) || self.state.is(ConnectionState::Closing) {
+                    self.namespace.remove_connection_id_from_room(room_name, self.id);
+                }
             }
 
             #[cfg(feature = "tracing")]

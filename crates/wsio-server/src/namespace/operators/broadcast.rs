@@ -46,7 +46,11 @@ impl WsIoServerNamespaceBroadcastOperator {
 
     /// Holds a connection-map read guard while calling `f`, so `f` must avoid the map and blocking work.
     fn for_each_target(&self, mut f: impl FnMut(&Arc<WsIoServerConnection>)) {
-        let mut excluded_connection_ids = self.exclude_connection_ids.iter().copied().collect::<RoaringTreemap>();
+        let (excluded_connection_id, mut excluded_connection_ids) = match self.exclude_connection_ids.as_slice() {
+            [id] => (Some(*id), RoaringTreemap::new()),
+            ids => (None, ids.iter().copied().collect()),
+        };
+
         for room_name in &self.exclude_rooms {
             if let Some(room) = self.namespace.rooms.get(room_name) {
                 excluded_connection_ids |= room.value();
@@ -66,7 +70,8 @@ impl WsIoServerNamespaceBroadcastOperator {
 
         if self.include_rooms.is_empty() {
             for entry in &self.namespace.connections {
-                if !excluded_connection_ids.contains(*entry.key()) {
+                let id = *entry.key();
+                if excluded_connection_id != Some(id) && !excluded_connection_ids.contains(id) {
                     visit(entry.value());
                 }
             }
@@ -79,6 +84,10 @@ impl WsIoServerNamespaceBroadcastOperator {
             }
 
             target_connection_ids -= excluded_connection_ids;
+            if let Some(id) = excluded_connection_id {
+                target_connection_ids.remove(id);
+            }
+
             for target_connection_id in target_connection_ids {
                 if let Some(entry) = self.namespace.connections.get(&target_connection_id) {
                     visit(entry.value());
@@ -97,6 +106,12 @@ impl WsIoServerNamespaceBroadcastOperator {
         );
     }
 
+    fn clone_targets(&self) -> Vec<Arc<WsIoServerConnection>> {
+        let mut targets = Vec::new();
+        self.for_each_target(|connection| targets.push(Arc::clone(connection)));
+        targets
+    }
+
     pub fn close(self) {
         #[cfg(feature = "tracing")]
         tracing::debug!(
@@ -104,7 +119,10 @@ impl WsIoServerNamespaceBroadcastOperator {
             "broadcasting close to namespace targets"
         );
 
-        self.for_each_target(|connection| connection.close());
+        // Closing can invoke a tracing subscriber or wake tasks synchronously.
+        for connection in self.clone_targets() {
+            connection.close();
+        }
     }
 
     /// Encoding one Disconnect packet and queueing it to all targets share a deadline.
@@ -116,8 +134,7 @@ impl WsIoServerNamespaceBroadcastOperator {
             "broadcasting disconnect to namespace targets"
         );
 
-        let mut targets = Vec::new();
-        self.for_each_target(|connection| targets.push(Arc::clone(connection)));
+        let targets = self.clone_targets();
         if targets.is_empty() {
             return;
         }
