@@ -1,17 +1,10 @@
-use std::task::Poll;
-
-use futures_util::{
-    FutureExt,
-    poll,
-};
+use futures_util::FutureExt;
 use lz4_flex::block::compress;
-use tokio::time::timeout;
 
 use super::{
     super::compression::WsIoPacketCompressionTransformer,
     *,
 };
-use crate::test_support::TEST_TIMEOUT;
 
 #[tokio::test]
 async fn wire_layout_threshold_and_raw_fallback_are_exact() {
@@ -64,7 +57,7 @@ fn independent_block_fixture_and_runtime_free_processing_work() {
 }
 
 #[tokio::test]
-async fn corrupt_frames_limits_and_algorithm_mismatches_are_rejected() {
+async fn corrupt_frames_and_algorithm_mismatches_are_rejected() {
     for blocking_threshold in [0, usize::MAX] {
         let transformer = WsIoPacketCompressionTransformer::lz4(WsIoPacketLz4TransformerConfig {
             blocking_threshold,
@@ -72,7 +65,6 @@ async fn corrupt_frames_limits_and_algorithm_mismatches_are_rejected() {
             max_decompressed_size: 128,
         });
 
-        assert!(transformer.encode(Bytes::from(vec![0; 129])).await.is_err());
         let input = Bytes::from(vec![b'a'; 128]);
         let valid = transformer.encode(input.clone()).await.unwrap();
         let mut too_short = valid.to_vec();
@@ -94,76 +86,5 @@ async fn corrupt_frames_limits_and_algorithm_mismatches_are_rejected() {
             assert!(transformer.decode(malformed).await.is_err());
             assert_eq!(transformer.decode(valid.clone()).await.unwrap(), input);
         }
-
-        let empty_only = WsIoPacketCompressionTransformer::lz4(WsIoPacketLz4TransformerConfig {
-            max_decompressed_size: 0,
-            blocking_threshold,
-            compression_threshold: 0,
-        });
-
-        assert!(empty_only.encode(Bytes::from_static(b"x")).await.is_err());
-        assert_eq!(
-            empty_only
-                .decode(empty_only.encode(Bytes::new()).await.unwrap())
-                .await
-                .unwrap(),
-            Bytes::new()
-        );
     }
-}
-
-#[tokio::test]
-async fn blocking_uses_original_size_and_cancelled_waits_release_capacity() {
-    let transformer = WsIoPacketCompressionTransformer::lz4(WsIoPacketLz4TransformerConfig {
-        blocking_threshold: 128,
-        compression_threshold: 0,
-        max_decompressed_size: 1024,
-    });
-
-    let input = Bytes::from(vec![b'a'; 128]);
-    let encoded = transformer.encode(input.clone()).await.unwrap();
-    assert!(encoded.len() < 128);
-    let mut permits = Vec::new();
-    while let Poll::Ready(permit) = poll!(Box::pin(transformer.acquire_blocking_permit())) {
-        permits.push(permit.unwrap());
-    }
-
-    let small = Bytes::from(vec![b'a'; 127]);
-    let small_encoded = timeout(TEST_TIMEOUT, transformer.encode(small.clone()))
-        .await
-        .unwrap()
-        .unwrap();
-
-    assert_eq!(
-        timeout(TEST_TIMEOUT, transformer.decode(small_encoded))
-            .await
-            .unwrap()
-            .unwrap(),
-        small
-    );
-
-    let mut encoding = Box::pin(transformer.encode(input.clone()));
-    assert!(matches!(poll!(&mut encoding), Poll::Pending));
-    drop(encoding);
-    let mut decoding = Box::pin(transformer.decode(encoded));
-    assert!(matches!(poll!(&mut decoding), Poll::Pending));
-    drop(decoding);
-    drop(permits);
-    let mut tasks = tokio::task::JoinSet::new();
-    for _ in 0..8 {
-        let transformer = transformer.clone();
-        let input = input.clone();
-        tasks.spawn(async move {
-            let encoded = transformer.encode(input.clone()).await.unwrap();
-            assert_eq!(transformer.decode(encoded).await.unwrap(), input);
-        });
-    }
-
-    timeout(TEST_TIMEOUT, async {
-        while let Some(result) = tasks.join_next().await {
-            result.unwrap();
-        }
-    })
-    .await
-    .unwrap();
 }

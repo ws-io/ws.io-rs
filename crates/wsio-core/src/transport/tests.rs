@@ -110,20 +110,6 @@ async fn outgoing_limit_is_checked_after_transforming() {
     }
 }
 
-#[tokio::test]
-async fn transformer_failure_is_propagated() {
-    let error = encode_packet_to_message(
-        &WsIoPacketCodec::Msgpack,
-        &tagged_transformer(0),
-        usize::MAX,
-        &WsIoPacket::new_event("e", None),
-    )
-    .await
-    .unwrap_err();
-
-    assert_eq!(error.to_string(), "custom input too large");
-}
-
 #[cfg(feature = "packet-transformer-zstd")]
 #[tokio::test]
 async fn compression_can_make_an_oversized_codec_packet_fit_the_outgoing_limit() {

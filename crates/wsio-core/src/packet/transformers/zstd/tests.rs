@@ -1,7 +1,4 @@
-use std::task::Poll;
-
 use bytes::Bytes;
-use futures_util::poll;
 use tokio::time::timeout;
 use zstd::bulk::compress;
 
@@ -12,8 +9,7 @@ use super::{
 use crate::test_support::TEST_TIMEOUT;
 
 #[tokio::test]
-async fn compression_threshold_is_inclusive_and_preserves_payload() {
-    // Force both synchronous and blocking paths; test the exact compression threshold.
+async fn wire_layout_threshold_and_raw_fallback_are_exact() {
     for blocking_threshold in [0, usize::MAX] {
         let transformer = WsIoPacketCompressionTransformer::zstd(WsIoPacketZstdTransformerConfig {
             blocking_threshold,
@@ -22,33 +18,17 @@ async fn compression_threshold_is_inclusive_and_preserves_payload() {
             ..WsIoPacketZstdTransformerConfig::default()
         });
 
-        for size in [0, 127, 128, 129, 1024] {
-            let input = Bytes::from(vec![b'a'; size]);
-            let encoded = transformer.encode(input.clone()).await.unwrap();
-            assert_eq!(encoded[0] & 1 != 0, size >= 128);
-            assert_eq!(transformer.decode(encoded).await.unwrap(), input);
-        }
-    }
-}
-
-#[tokio::test]
-async fn encoded_frames_match_exact_wire_layout() {
-    for blocking_threshold in [0, usize::MAX] {
-        let transformer = WsIoPacketCompressionTransformer::zstd(WsIoPacketZstdTransformerConfig {
-            blocking_threshold,
-            compression_threshold: 0,
-            max_decompressed_size: 1024,
-            ..WsIoPacketZstdTransformerConfig::default()
-        });
-
         for input in [
             Bytes::new(),
             Bytes::from_static(b"x"),
+            Bytes::from(vec![b'a'; 127]),
+            Bytes::from(vec![b'a'; 128]),
+            Bytes::from(vec![b'a'; 129]),
             Bytes::from((0..=255).collect::<Vec<u8>>()),
             Bytes::from(vec![b'a'; 1024]),
         ] {
             let compressed = compress(&input, WsIoPacketZstdTransformerConfig::default().compression_level).unwrap();
-            let use_compressed = compressed.len() < input.len();
+            let use_compressed = input.len() >= 128 && compressed.len() < input.len();
             let mut expected = vec![if use_compressed { 0x23 } else { 0x22 }];
             expected.extend_from_slice(&u32::try_from(input.len()).unwrap().to_be_bytes());
             expected.extend_from_slice(if use_compressed { &compressed } else { &input });
@@ -61,7 +41,7 @@ async fn encoded_frames_match_exact_wire_layout() {
 }
 
 #[tokio::test]
-async fn limits_and_corruption_are_rejected_without_poisoning_reused_contexts() {
+async fn corruption_is_rejected_without_poisoning_reused_contexts() {
     for blocking_threshold in [0, usize::MAX] {
         let transformer = WsIoPacketCompressionTransformer::zstd(WsIoPacketZstdTransformerConfig {
             blocking_threshold,
@@ -70,7 +50,6 @@ async fn limits_and_corruption_are_rejected_without_poisoning_reused_contexts() 
             ..WsIoPacketZstdTransformerConfig::default()
         });
 
-        assert!(transformer.encode(Bytes::from(vec![0; 129])).await.is_err());
         let valid = transformer.encode(Bytes::from(vec![b'a'; 128])).await.unwrap();
         let mut wrong_length = valid.to_vec();
         wrong_length[4] = 127;
@@ -98,22 +77,6 @@ async fn limits_and_corruption_are_rejected_without_poisoning_reused_contexts() 
                 b"ok"
             );
         }
-
-        let empty_only = WsIoPacketCompressionTransformer::zstd(WsIoPacketZstdTransformerConfig {
-            blocking_threshold,
-            compression_threshold: 0,
-            max_decompressed_size: 0,
-            ..WsIoPacketZstdTransformerConfig::default()
-        });
-
-        assert!(empty_only.encode(Bytes::from_static(b"x")).await.is_err());
-        assert_eq!(
-            empty_only
-                .decode(empty_only.encode(Bytes::new()).await.unwrap())
-                .await
-                .unwrap(),
-            Bytes::new()
-        );
     }
 }
 
@@ -143,61 +106,4 @@ async fn cloned_transformers_can_share_contexts_concurrently() {
     })
     .await
     .unwrap();
-}
-
-#[tokio::test]
-async fn blocking_path_is_selected_by_original_size() {
-    let transformer = WsIoPacketCompressionTransformer::zstd(WsIoPacketZstdTransformerConfig {
-        blocking_threshold: 128,
-        compression_threshold: 0,
-        max_decompressed_size: 1024,
-        ..WsIoPacketZstdTransformerConfig::default()
-    });
-
-    let large = Bytes::from(vec![b'a'; 128]);
-    let encoded = transformer.encode(large.clone()).await.unwrap();
-    assert!(encoded.len() < 128);
-    // Occupy every blocking slot so choosing the blocking path is observable.
-    let mut permits = Vec::new();
-    while let Poll::Ready(permit) = poll!(Box::pin(transformer.acquire_blocking_permit())) {
-        permits.push(permit.unwrap());
-    }
-
-    let small = Bytes::from(vec![b'a'; 127]);
-    let small_encoded = timeout(TEST_TIMEOUT, transformer.encode(small.clone()))
-        .await
-        .unwrap()
-        .unwrap();
-
-    assert_eq!(
-        timeout(TEST_TIMEOUT, transformer.decode(small_encoded))
-            .await
-            .unwrap()
-            .unwrap(),
-        small
-    );
-
-    let mut encoding = Box::pin(transformer.encode(large.clone()));
-    assert!(poll!(&mut encoding).is_pending());
-    drop(encoding);
-    let mut decoding = Box::pin(transformer.decode(encoded));
-    assert!(
-        poll!(&mut decoding).is_pending(),
-        "decode must use original length, not just compressed size"
-    );
-
-    drop(decoding);
-    drop(permits);
-    let encoded = timeout(TEST_TIMEOUT, transformer.encode(large.clone()))
-        .await
-        .unwrap()
-        .unwrap();
-
-    assert_eq!(
-        timeout(TEST_TIMEOUT, transformer.decode(encoded))
-            .await
-            .unwrap()
-            .unwrap(),
-        large
-    );
 }

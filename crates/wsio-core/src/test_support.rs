@@ -17,10 +17,7 @@ use crate::packet::transformers::{
     custom::WsIoPacketCustomTransformer,
 };
 
-// Constants/Statics
 pub(crate) const TEST_TIMEOUT: Duration = Duration::from_secs(2);
-
-// Structs
 
 /// Prefixes one tag byte and rejects inputs larger than `max_input`.
 struct TaggedTransformer {
@@ -44,8 +41,6 @@ impl WsIoPacketCustomTransformer for TaggedTransformer {
         Ok(output.into())
     }
 }
-
-// Functions
 
 /// Reports that it started, then stays pending while holding `alive` until dropped.
 pub(crate) async fn park_until_dropped(
