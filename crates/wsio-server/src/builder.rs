@@ -1,12 +1,12 @@
 use std::time::Duration;
 
-use anyhow::Result;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 use crate::{
     WsIoServer,
     config::WsIoServerConfig,
     core::{
+        error::WsIoResult,
         packet::{
             codecs::WsIoPacketCodec,
             transformers::WsIoPacketTransformer,
@@ -14,6 +14,7 @@ use crate::{
         transport::{
             DEFAULT_CHANNEL_CAPACITY,
             DEFAULT_MAX_OUTGOING_MESSAGE_SIZE,
+            DEFAULT_MAX_PENDING_EVENT_BYTES,
             default_websocket_config,
             validate_transport_config,
         },
@@ -45,6 +46,7 @@ impl WsIoServerBuilder {
                 init_response_handler_timeout: Duration::from_secs(3),
                 init_response_timeout: Duration::from_secs(5),
                 max_outgoing_message_size: DEFAULT_MAX_OUTGOING_MESSAGE_SIZE,
+                max_pending_event_bytes: DEFAULT_MAX_PENDING_EVENT_BYTES,
                 middleware_execution_timeout: Duration::from_secs(2),
                 on_close_handler_timeout: Duration::from_secs(2),
                 on_connect_handler_timeout: Duration::from_secs(3),
@@ -67,12 +69,13 @@ impl WsIoServerBuilder {
     /// # Errors
     ///
     /// Fails if [`validate_transport_config`] rejects the channel capacity, outgoing
-    /// limit, or WebSocket configuration.
-    pub fn build(self) -> Result<WsIoServer> {
+    /// limit, pending event budget, or WebSocket configuration.
+    pub fn build(self) -> WsIoResult<WsIoServer> {
         validate_transport_config(
             &self.config.websocket_config,
             self.config.channel_capacity,
             self.config.max_outgoing_message_size,
+            self.config.max_pending_event_bytes,
         )?;
 
         Ok(WsIoServer(WsIoServerRuntime::new(self.config)))
@@ -141,6 +144,15 @@ impl WsIoServerBuilder {
         self
     }
 
+    /// Sets the per-connection byte budget of received events awaiting dispatch; see
+    /// [`PendingEventBudget`](crate::core::transport::PendingEventBudget).
+    ///
+    /// Must be between 1 and `u32::MAX`.
+    pub fn max_pending_event_bytes(mut self, max_pending_event_bytes: usize) -> Self {
+        self.config.max_pending_event_bytes = max_pending_event_bytes;
+        self
+    }
+
     /// Sets the timeout for namespace middleware (`with_middleware`).
     pub fn middleware_execution_timeout(mut self, duration: Duration) -> Self {
         self.config.middleware_execution_timeout = duration;
@@ -174,7 +186,7 @@ impl WsIoServerBuilder {
     /// Sets the HTTP request path handled by the adapters, normalized and validated with [`resolve_path`].
     ///
     /// Other paths go to the inner service. Clients select a namespace with the `namespace` query parameter.
-    pub fn request_path(mut self, request_path: impl AsRef<str>) -> Result<Self> {
+    pub fn request_path(mut self, request_path: impl AsRef<str>) -> WsIoResult<Self> {
         self.config.request_path = resolve_path(request_path.as_ref())?;
         Ok(self)
     }

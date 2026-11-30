@@ -1,32 +1,40 @@
-use std::{
-    collections::HashSet,
-    sync::Arc,
-};
+use std::sync::Arc;
 
-use anyhow::Result;
 use futures_util::{
     StreamExt,
-    future::ready,
     stream::iter,
 };
 use roaring::RoaringTreemap;
 use serde::Serialize;
+use tokio::{
+    sync::mpsc::error::TrySendError,
+    time::Instant,
+};
 
 use super::super::{
     NamespaceStatus,
     WsIoServerNamespace,
 };
 use crate::{
-    connection::WsIoServerConnection,
-    core::packet::WsIoPacket,
+    connection::{
+        WsIoServerConnection,
+        until_deadline,
+    },
+    core::{
+        error::{
+            WsIoError,
+            WsIoResult,
+        },
+        packet::WsIoPacket,
+    },
 };
 
 #[derive(Debug, Clone)]
 #[must_use]
 pub struct WsIoServerNamespaceBroadcastOperator {
-    exclude_connection_ids: HashSet<u64>,
-    exclude_rooms: HashSet<String>,
-    include_rooms: HashSet<String>,
+    exclude_connection_ids: Vec<u64>,
+    exclude_rooms: Vec<String>,
+    include_rooms: Vec<String>,
     namespace: Arc<WsIoServerNamespace>,
 }
 
@@ -34,104 +42,115 @@ impl WsIoServerNamespaceBroadcastOperator {
     #[inline]
     pub(in super::super) fn new(namespace: Arc<WsIoServerNamespace>) -> Self {
         Self {
-            exclude_connection_ids: HashSet::new(),
-            exclude_rooms: HashSet::new(),
-            include_rooms: HashSet::new(),
+            exclude_connection_ids: Vec::new(),
+            exclude_rooms: Vec::new(),
+            include_rooms: Vec::new(),
             namespace,
         }
     }
 
-    async fn for_each_target_connections<F, Fut>(&self, f: F)
-    where
-        F: Fn(Arc<WsIoServerConnection>) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<()>> + Send + 'static,
-    {
-        let target_connection_ids = self.target_connection_ids();
-        if target_connection_ids.is_empty() {
-            return;
-        }
-
-        iter(target_connection_ids)
-            .filter_map(|target_connection_id| {
-                ready(
-                    self.namespace
-                        .connections
-                        .get(&target_connection_id)
-                        .map(|entry| Arc::clone(entry.value())),
-                )
-            })
-            .for_each_concurrent(self.namespace.config.broadcast_concurrency_limit, async |connection| {
-                let _ = f(connection).await;
-            })
-            .await;
-    }
-
-    fn target_connection_ids(&self) -> RoaringTreemap {
-        let mut target_connection_ids = if self.include_rooms.is_empty() {
-            self.namespace.connections.iter().map(|entry| *entry.key()).collect()
-        } else {
-            let mut connection_ids = RoaringTreemap::new();
-            for room_name in &self.include_rooms {
-                if let Some(room) = self.namespace.rooms.get(room_name) {
-                    connection_ids |= room.value();
-                }
-            }
-
-            connection_ids
-        };
-
+    /// Calls `f` once per target while holding a `connections` read guard, so `f` must not block
+    /// or touch the namespace connection map.
+    fn for_each_target(&self, mut f: impl FnMut(&Arc<WsIoServerConnection>)) {
+        let mut excluded_connection_ids = self.exclude_connection_ids.iter().copied().collect::<RoaringTreemap>();
         for room_name in &self.exclude_rooms {
             if let Some(room) = self.namespace.rooms.get(room_name) {
-                target_connection_ids -= room.value();
-                if target_connection_ids.is_empty() {
-                    break;
-                }
+                excluded_connection_ids |= room.value();
             }
         }
 
-        for exclude_connection_id in &self.exclude_connection_ids {
-            target_connection_ids.remove(*exclude_connection_id);
+        #[cfg(feature = "tracing")]
+        let mut target_count = 0_usize;
+        let mut visit = |connection: &Arc<WsIoServerConnection>| {
+            #[cfg(feature = "tracing")]
+            {
+                target_count += 1;
+            }
+
+            f(connection);
+        };
+
+        if self.include_rooms.is_empty() {
+            for entry in &self.namespace.connections {
+                if !excluded_connection_ids.contains(*entry.key()) {
+                    visit(entry.value());
+                }
+            }
+        } else {
+            let mut target_connection_ids = RoaringTreemap::new();
+            for room_name in &self.include_rooms {
+                if let Some(room) = self.namespace.rooms.get(room_name) {
+                    target_connection_ids |= room.value();
+                }
+            }
+
+            target_connection_ids -= excluded_connection_ids;
+            for target_connection_id in target_connection_ids {
+                if let Some(entry) = self.namespace.connections.get(&target_connection_id) {
+                    visit(entry.value());
+                }
+            }
         }
 
         #[cfg(feature = "tracing")]
         tracing::trace!(
             namespace = self.namespace.path(),
-            target_count = target_connection_ids.len(),
+            target_count,
             include_room_count = self.include_rooms.len(),
             exclude_room_count = self.exclude_rooms.len(),
             exclude_connection_count = self.exclude_connection_ids.len(),
             "resolved broadcast targets"
         );
-
-        target_connection_ids
     }
 
-    pub async fn close(self) {
+    pub fn close(self) {
         #[cfg(feature = "tracing")]
         tracing::debug!(
             namespace = self.namespace.path(),
             "broadcasting close to namespace targets"
         );
 
-        self.for_each_target_connections(async |connection| {
-            connection.close();
-            Ok(())
-        })
-        .await;
+        self.for_each_target(|connection| connection.close());
     }
 
-    pub async fn disconnect(self) -> Result<()> {
+    /// Selects targets, encodes the Disconnect packet once, then disconnects each target as
+    /// [`WsIoServerConnection::disconnect`] does; encoding and queueing share one `disconnect_timeout`.
+    ///
+    /// Targets are still closed if encoding fails or exceeds `disconnect_timeout`.
+    pub async fn disconnect(self) -> WsIoResult<()> {
         #[cfg(feature = "tracing")]
         tracing::debug!(
             namespace = self.namespace.path(),
             "broadcasting disconnect to namespace targets"
         );
 
-        self.for_each_target_connections(async |connection| {
-            connection.disconnect().await;
-            Ok(())
-        })
-        .await;
+        let mut targets = Vec::new();
+        self.for_each_target(|connection| targets.push(Arc::clone(connection)));
+        if targets.is_empty() {
+            return Ok(());
+        }
+
+        let config = &self.namespace.config;
+        let deadline = Instant::now().checked_add(config.disconnect_timeout);
+        let Some(Ok(message)) = until_deadline(
+            deadline,
+            self.namespace.encode_packet_to_message(&WsIoPacket::new_disconnect()),
+        )
+        .await
+        else {
+            for connection in &targets {
+                connection.close();
+            }
+
+            return Ok(());
+        };
+
+        iter(targets)
+            .for_each_concurrent(config.broadcast_concurrency_limit, |connection| {
+                let message = message.clone();
+                async move { connection.disconnect_with_message(message, deadline).await }
+            })
+            .await;
 
         Ok(())
     }
@@ -140,10 +159,11 @@ impl WsIoServerNamespaceBroadcastOperator {
     ///
     /// The transformed packet must fit the configured outgoing message limit.
     /// Success is not a delivery acknowledgement; disconnected broadcast targets may be skipped.
-    pub async fn emit<D: Serialize>(self, event: impl AsRef<str>, data: Option<&D>) -> Result<()> {
-        self.namespace.status.ensure(NamespaceStatus::Running, |status| {
-            format!("Cannot emit in invalid status: {status:?}")
-        })?;
+    pub async fn emit<D: Serialize>(self, event: impl AsRef<str>, data: Option<&D>) -> WsIoResult<()> {
+        let status = self.namespace.status.get();
+        if status != NamespaceStatus::Running {
+            return Err(WsIoError::invalid_state("emit", status));
+        }
 
         let event = event.as_ref();
 
@@ -164,11 +184,23 @@ impl WsIoServerNamespaceBroadcastOperator {
             ))
             .await?;
 
-        self.for_each_target_connections(move |connection| {
-            let message = Arc::clone(&message);
-            async move { connection.emit_event_message(message).await }
-        })
-        .await;
+        let mut full_targets = Vec::new();
+        self.for_each_target(|connection| {
+            if let Err(TrySendError::Full(message)) = connection.try_emit_event_message(message.clone()) {
+                full_targets.push((Arc::clone(connection), message));
+            }
+        });
+
+        if !full_targets.is_empty() {
+            iter(full_targets)
+                .for_each_concurrent(
+                    self.namespace.config.broadcast_concurrency_limit,
+                    async |(connection, message)| {
+                        let _ = connection.emit_event_message(message).await;
+                    },
+                )
+                .await;
+        }
 
         Ok(())
     }
@@ -193,6 +225,7 @@ impl WsIoServerNamespaceBroadcastOperator {
 
 #[cfg(test)]
 mod tests {
+    use futures_util::poll;
     use tokio::time::timeout;
     use tokio_tungstenite::tungstenite::Message;
 
@@ -205,6 +238,12 @@ mod tests {
             ready_connection,
         },
     };
+
+    fn target_connection_ids(operator: &WsIoServerNamespaceBroadcastOperator) -> RoaringTreemap {
+        let mut target_connection_ids = RoaringTreemap::new();
+        operator.for_each_target(|connection| assert!(target_connection_ids.insert(connection.id())));
+        target_connection_ids
+    }
 
     #[tokio::test]
     async fn room_union_exclusion_and_delivery_are_exactly_once_per_target() {
@@ -245,7 +284,7 @@ mod tests {
 
         for (operator, expected) in cases {
             let expected: RoaringTreemap = expected.into_iter().collect();
-            assert_eq!(operator.target_connection_ids(), expected);
+            assert_eq!(target_connection_ids(&operator), expected);
             timeout(TEST_TIMEOUT, operator.emit("e", Some(&7_u8)))
                 .await
                 .unwrap()
@@ -258,11 +297,11 @@ mod tests {
             ] {
                 if expected.contains(id) {
                     let message = messages.try_recv().unwrap();
-                    let Message::Binary(bytes) = message.as_ref() else {
+                    let Message::Binary(bytes) = message else {
                         panic!("expected event")
                     };
 
-                    let bytes = namespace.config.packet_transformer.decode(bytes.clone()).await.unwrap();
+                    let bytes = namespace.config.packet_transformer.decode(bytes).await.unwrap();
                     let packet = namespace.config.packet_codec.decode(&bytes).unwrap();
                     assert!(matches!(packet.r#type, WsIoPacketType::Event));
                     assert_eq!(packet.key.as_deref(), Some("e"));
@@ -286,10 +325,37 @@ mod tests {
         assert!(namespace.rooms.is_empty());
         assert!(namespace.connections.is_empty());
         assert_eq!(server.connection_count(), 0);
-        assert!(
-            WsIoServerNamespaceBroadcastOperator::new(namespace)
-                .target_connection_ids()
-                .is_empty()
+        assert!(target_connection_ids(&WsIoServerNamespaceBroadcastOperator::new(namespace)).is_empty());
+    }
+
+    #[tokio::test]
+    async fn emit_waits_for_full_queues_and_delivers_in_order() {
+        let server = WsIoServer::builder().channel_capacity(1).build().unwrap();
+        let namespace = server.new_namespace_builder("/test").register().unwrap();
+        let (connection, mut messages) = ready_connection(&namespace).await;
+        let decode_key = async |message: Message| {
+            let Message::Binary(bytes) = message else {
+                panic!("expected event")
+            };
+
+            let bytes = namespace.config.packet_transformer.decode(bytes).await.unwrap();
+            namespace.config.packet_codec.decode(&bytes).unwrap().key
+        };
+
+        timeout(TEST_TIMEOUT, namespace.emit::<()>("first", None))
+            .await
+            .unwrap()
+            .unwrap();
+
+        let mut blocked = Box::pin(namespace.emit::<()>("second", None));
+        assert!(poll!(&mut blocked).is_pending());
+        assert_eq!(decode_key(messages.try_recv().unwrap()).await.as_deref(), Some("first"));
+        timeout(TEST_TIMEOUT, blocked).await.unwrap().unwrap();
+        assert_eq!(
+            decode_key(messages.try_recv().unwrap()).await.as_deref(),
+            Some("second")
         );
+        assert!(messages.try_recv().is_err());
+        connection.cleanup().await;
     }
 }

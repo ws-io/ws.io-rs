@@ -1,10 +1,10 @@
 use std::{
     convert::Infallible,
-    fmt::Debug as FmtDebug,
     future::{
         Ready,
         ready,
     },
+    marker::PhantomData,
     pin::Pin,
     sync::Arc,
     task::{
@@ -15,6 +15,7 @@ use std::{
 
 use anyhow::Result;
 use bytes::Bytes;
+use futures_util::future::Either;
 use http::{
     Request,
     Response,
@@ -80,27 +81,53 @@ pub struct WsIoServerService<S = NotFoundService> {
     pub(super) runtime: Arc<WsIoServerRuntime>,
 }
 
+/// Handles a ws.io upgrade request when first polled.
+///
+/// The upgrade spawns a Tokio task, and services may be called outside a runtime, so the work must
+/// not start in `call`.
+#[derive(Debug)]
+pub struct WsIoUpgradeFuture<ReqBody, ResBody, E> {
+    request: Option<(Request<ReqBody>, Arc<WsIoServerRuntime>)>,
+    _output: PhantomData<fn() -> (ResBody, E)>,
+}
+
+// No field is structurally pinned: the request is moved out before use.
+impl<ReqBody, ResBody, E> Unpin for WsIoUpgradeFuture<ReqBody, ResBody, E> {}
+
+impl<ReqBody, ResBody, E> WsIoUpgradeFuture<ReqBody, ResBody, E> {
+    pub(super) fn new(request: Request<ReqBody>, runtime: &Arc<WsIoServerRuntime>) -> Self {
+        Self {
+            request: Some((request, Arc::clone(runtime))),
+            _output: PhantomData,
+        }
+    }
+}
+
+impl<ReqBody, ResBody: Default, E> Future for WsIoUpgradeFuture<ReqBody, ResBody, E> {
+    type Output = Result<Response<ResBody>, E>;
+
+    #[expect(clippy::expect_used, reason = "futures must not be polled after completion")]
+    fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Self::Output> {
+        let (mut request, runtime) = self.request.take().expect("WsIoUpgradeFuture polled after completion");
+        Poll::Ready(dispatch_request(&mut request, &runtime))
+    }
+}
+
 impl<S, ReqBody, ResBody> HyperService<Request<ReqBody>> for WsIoServerService<S>
 where
-    ReqBody: Body + FmtDebug + Send + Unpin + 'static,
-    ReqBody::Data: Send,
-    ReqBody::Error: FmtDebug,
-    ResBody: Body + Default + Send + 'static,
+    ResBody: Default,
     S: HyperService<Request<ReqBody>, Response = Response<ResBody>>,
-    S::Error: Send + 'static,
-    S::Future: Send + 'static,
 {
     type Error = S::Error;
-    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send + 'static>>;
+    type Future = Either<WsIoUpgradeFuture<ReqBody, ResBody, S::Error>, S::Future>;
     type Response = S::Response;
 
     #[inline]
-    fn call(&self, mut request: Request<ReqBody>) -> Self::Future {
+    fn call(&self, request: Request<ReqBody>) -> Self::Future {
         if request.uri().path() == self.runtime.config.request_path {
-            let runtime = Arc::clone(&self.runtime);
-            Box::pin(async move { dispatch_request(&mut request, &runtime) })
+            Either::Left(WsIoUpgradeFuture::new(request, &self.runtime))
         } else {
-            Box::pin(self.inner.call(request))
+            Either::Right(self.inner.call(request))
         }
     }
 }

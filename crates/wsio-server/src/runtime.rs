@@ -9,10 +9,6 @@ use std::{
     },
 };
 
-use anyhow::{
-    Result,
-    bail,
-};
 use foldhash::HashMap;
 use futures_util::future::join_all;
 use kikiutils::atomic::enum_cell::AtomicEnumCell;
@@ -24,9 +20,15 @@ use serde::Serialize;
 
 use crate::{
     config::WsIoServerConfig,
-    core::utils::{
-        lifecycle::WsIoLifecycleCompletionSlot,
-        path::resolve_path,
+    core::{
+        error::{
+            WsIoError,
+            WsIoResult,
+        },
+        utils::{
+            lifecycle::WsIoLifecycleCompletionSlot,
+            path::resolve_path,
+        },
     },
     namespace::{
         WsIoServerNamespace,
@@ -94,14 +96,16 @@ impl WsIoServerRuntime {
         self.connection_count.load(Ordering::Relaxed)
     }
 
-    pub(crate) async fn close_all(&self) {
+    pub(crate) fn close_all(&self) {
         #[cfg(feature = "tracing")]
         tracing::debug!(
             namespace_count = self.namespace_count(),
             "closing all server connections"
         );
 
-        join_all(self.clone_namespaces().iter().map(WsIoServerNamespace::close_all)).await;
+        for namespace in self.clone_namespaces() {
+            namespace.close_all();
+        }
     }
 
     #[inline]
@@ -109,10 +113,11 @@ impl WsIoServerRuntime {
         self.connection_count.fetch_sub(1, Ordering::Relaxed);
     }
 
-    pub(crate) async fn emit<D: Serialize>(&self, event: &str, data: Option<&D>) -> Result<()> {
-        self.status.ensure(WsIoServerRuntimeStatus::Running, |status| {
-            format!("Cannot emit in invalid status: {status:?}")
-        })?;
+    pub(crate) async fn emit<D: Serialize>(&self, event: &str, data: Option<&D>) -> WsIoResult<()> {
+        let status = self.status.get();
+        if status != WsIoServerRuntimeStatus::Running {
+            return Err(WsIoError::invalid_state("emit", status));
+        }
 
         #[cfg(feature = "tracing")]
         tracing::trace!(
@@ -156,12 +161,15 @@ impl WsIoServerRuntime {
     }
 
     #[inline]
-    pub(crate) fn insert_namespace(&self, namespace: Arc<WsIoServerNamespace>) -> Result<()> {
+    pub(crate) fn insert_namespace(&self, namespace: Arc<WsIoServerNamespace>) -> WsIoResult<()> {
         match self.namespaces.write().entry(namespace.path().to_owned()) {
             Entry::Occupied(entry) => {
                 #[cfg(feature = "tracing")]
                 tracing::debug!(namespace = entry.key(), "refusing duplicate namespace registration");
-                bail!("Namespace {} already exists", entry.key());
+                return Err(WsIoError::invalid_config(format!(
+                    "Namespace {} already exists",
+                    entry.key()
+                )));
             },
             Entry::Vacant(entry) => {
                 #[cfg(feature = "tracing")]

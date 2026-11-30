@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use anyhow::Result;
 use serde::Serialize;
 pub use wsio_core as core;
 
@@ -17,6 +16,7 @@ mod test_support;
 
 use self::{
     builder::WsIoServerBuilder,
+    core::error::WsIoResult,
     namespace::{
         WsIoServerNamespace,
         builder::WsIoServerNamespaceBuilder,
@@ -39,8 +39,8 @@ impl WsIoServer {
         WsIoServerBuilder::new()
     }
 
-    pub async fn close_all(&self) {
-        self.0.close_all().await;
+    pub fn close_all(&self) {
+        self.0.close_all();
     }
 
     pub fn connection_count(&self) -> usize {
@@ -55,7 +55,7 @@ impl WsIoServer {
     /// [`WsIoServerNamespaceBroadcastOperator::emit`](crate::namespace::operators::broadcast::WsIoServerNamespaceBroadcastOperator::emit).
     ///
     /// An error from one namespace does not roll back sends accepted by other namespaces.
-    pub async fn emit<D: Serialize>(&self, event: impl AsRef<str>, data: Option<&D>) -> Result<()> {
+    pub async fn emit<D: Serialize>(&self, event: impl AsRef<str>, data: Option<&D>) -> WsIoResult<()> {
         self.0.emit(event.as_ref(), data).await
     }
 

@@ -13,7 +13,6 @@ use http::{
 };
 use hyper::upgrade::OnUpgrade;
 use tokio_tungstenite::tungstenite::handshake::server::create_response;
-use url::form_urlencoded;
 
 use crate::runtime::WsIoServerRuntime;
 
@@ -28,7 +27,7 @@ fn check_header_token<ReqBody>(request: &Request<ReqBody>, name: HeaderName, exp
     })
 }
 
-pub(super) fn dispatch_request<ReqBody, ResBody: Default, E: Send>(
+pub(super) fn dispatch_request<ReqBody, ResBody: Default, E>(
     request: &mut Request<ReqBody>,
     runtime: &WsIoServerRuntime,
 ) -> Result<Response<ResBody>, E> {
@@ -130,7 +129,7 @@ pub(super) fn dispatch_request<ReqBody, ResBody: Default, E: Send>(
     clippy::unnecessary_wraps,
     reason = "the adapter response must preserve the wrapped service error type"
 )]
-fn respond<ResBody: Default, E: Send>(status: StatusCode) -> Result<Response<ResBody>, E> {
+fn respond<ResBody: Default, E>(status: StatusCode) -> Result<Response<ResBody>, E> {
     let mut response = Response::new(ResBody::default());
     *response.status_mut() = status;
     Ok(response)

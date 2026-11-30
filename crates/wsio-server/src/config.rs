@@ -18,6 +18,7 @@ pub(crate) struct WsIoServerConfig {
     pub(crate) init_response_handler_timeout: Duration,
     pub(crate) init_response_timeout: Duration,
     pub(crate) max_outgoing_message_size: usize,
+    pub(crate) max_pending_event_bytes: usize,
     pub(crate) middleware_execution_timeout: Duration,
     pub(crate) on_close_handler_timeout: Duration,
     pub(crate) on_connect_handler_timeout: Duration,

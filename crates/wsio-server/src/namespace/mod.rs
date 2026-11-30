@@ -3,11 +3,6 @@ use std::sync::{
     Weak,
 };
 
-use anyhow::{
-    Error as AnyhowError,
-    Result,
-    anyhow,
-};
 use dashmap::DashMap;
 use foldhash::fast::RandomState;
 use futures_util::{
@@ -58,11 +53,16 @@ use crate::{
     WsIoServer,
     connection::WsIoServerConnection,
     core::{
+        error::{
+            WsIoError,
+            WsIoResult,
+        },
         packet::WsIoPacket,
         traits::task::spawner::TaskSpawner,
         transport::{
             encode_packet_to_message,
             shutdown_websocket_stream_tasks,
+            write_websocket_messages,
         },
         utils::lifecycle::WsIoLifecycleCompletionSlot,
     },
@@ -111,7 +111,7 @@ impl WsIoServerNamespace {
         headers: HeaderMap,
         request_uri: Uri,
         upgraded: Upgraded,
-    ) -> Result<()> {
+    ) -> WsIoResult<()> {
         #[cfg(feature = "tracing")]
         tracing::debug!(
             namespace = self.config.path,
@@ -138,11 +138,11 @@ impl WsIoServerNamespace {
                 () = self.cancel_token.cancelled() => {},
                 result = timeout(self.config.disconnect_timeout, async {
                     ws_stream
-                        .send((*self.encode_packet_to_message(&WsIoPacket::new_disconnect()).await?).clone())
+                        .send(self.encode_packet_to_message(&WsIoPacket::new_disconnect()).await?)
                         .await?;
 
                     let _ = ws_stream.close(None).await;
-                    Ok::<(), AnyhowError>(())
+                    Ok::<(), WsIoError>(())
                 }) => {
                     if let Ok(result) = result {
                         result?;
@@ -153,10 +153,10 @@ impl WsIoServerNamespace {
             return Ok(());
         }
 
-        let (connection, mut message_rx, event_queue_rx) =
+        let (connection, message_rx, event_queue_rx) =
             WsIoServerConnection::new(headers, Arc::clone(self), request_uri);
 
-        connection.start_event_dispatcher(event_queue_rx).await;
+        connection.start_event_dispatcher(event_queue_rx);
 
         #[cfg(feature = "tracing")]
         tracing::debug!(
@@ -165,7 +165,7 @@ impl WsIoServerNamespace {
             "accepted WebSocket connection"
         );
 
-        let (mut ws_stream_writer, mut ws_stream_reader) = ws_stream.split();
+        let (ws_stream_writer, mut ws_stream_reader) = ws_stream.split();
         let connection_clone = Arc::clone(&connection);
         let connection_idle_timeout = self.config.connection_idle_timeout;
         let mut read_ws_stream_task = tokio::task::spawn(async move {
@@ -208,7 +208,9 @@ impl WsIoServerNamespace {
                         tracing::debug!(connection_id = connection_clone.id(), error = %_err, "server read task failed");
                         break;
                     },
-                    Ok(Message::Text(_)) => Err(anyhow!("text WebSocket frames are not supported")),
+                    Ok(Message::Text(_)) => Err(WsIoError::Protocol(
+                        "text WebSocket frames are not supported".to_owned(),
+                    )),
                     _ => Ok(()),
                 }
                 .is_err()
@@ -224,24 +226,7 @@ impl WsIoServerNamespace {
             }
         });
 
-        let mut write_ws_stream_task = tokio::task::spawn(async move {
-            while let Some(message) = message_rx.recv().await {
-                let message = (*message).clone();
-                let is_close = matches!(message, Message::Close(_));
-                if ws_stream_writer.send(message).await.is_err() {
-                    #[cfg(feature = "tracing")]
-                    tracing::debug!("server write task failed to send message");
-                    break;
-                }
-
-                if is_close {
-                    #[cfg(feature = "tracing")]
-                    tracing::debug!("server write task sent close frame");
-                    let _ = ws_stream_writer.close().await;
-                    break;
-                }
-            }
-        });
+        let mut write_ws_stream_task = tokio::task::spawn(write_websocket_messages(message_rx, ws_stream_writer));
 
         // Supervise transport tasks throughout initialization and the ready lifetime.
         let cancel_token = connection.cancel_token();
@@ -254,7 +239,11 @@ impl WsIoServerNamespace {
 
             if let Err(_err) = init_result {
                 #[cfg(feature = "tracing")]
-                tracing::debug!(connection_id = connection.id(), error = %_err, "server connection initialization failed");
+                tracing::debug!(
+                    connection_id = connection.id(),
+                    error = &_err as &(dyn std::error::Error + 'static),
+                    "server connection initialization failed"
+                );
                 connection.close();
             } else {
                 #[cfg(feature = "tracing")]
@@ -313,7 +302,7 @@ impl WsIoServerNamespace {
         };
 
         self.cancel_token.cancel();
-        self.close_all().await;
+        self.close_all();
         connection_task_tracker.wait().await;
 
         self.status.store(NamespaceStatus::Stopped);
@@ -336,7 +325,7 @@ impl WsIoServerNamespace {
     }
 
     #[inline]
-    pub(crate) async fn encode_packet_to_message(&self, packet: &WsIoPacket) -> Result<Arc<Message>> {
+    pub(crate) async fn encode_packet_to_message(&self, packet: &WsIoPacket) -> WsIoResult<Message> {
         encode_packet_to_message(
             &self.config.packet_codec,
             &self.config.packet_transformer,
@@ -378,7 +367,11 @@ impl WsIoServerNamespace {
                 Ok(Ok(upgraded)) => {
                     if let Err(_err) = namespace.handle_upgraded_request(headers, request_uri, upgraded).await {
                         #[cfg(feature = "tracing")]
-                        tracing::debug!(namespace = namespace.config.path, error = %_err, "upgraded request handling failed");
+                        tracing::debug!(
+                            namespace = namespace.config.path,
+                            error = &_err as &(dyn std::error::Error + 'static),
+                            "upgraded request handling failed"
+                        );
                     }
                 },
                 Ok(Err(_err)) => {
@@ -443,23 +436,21 @@ impl WsIoServerNamespace {
         self.rooms.remove_if(room_name, |_, entry| entry.is_empty());
     }
 
-    pub async fn close_all(self: &Arc<Self>) {
-        WsIoServerNamespaceBroadcastOperator::new(Arc::clone(self))
-            .close()
-            .await;
+    pub fn close_all(self: &Arc<Self>) {
+        WsIoServerNamespaceBroadcastOperator::new(Arc::clone(self)).close();
     }
 
     pub fn connection_count(&self) -> usize {
         self.connections.len()
     }
 
-    pub async fn disconnect_all(self: &Arc<Self>) -> Result<()> {
+    pub async fn disconnect_all(self: &Arc<Self>) -> WsIoResult<()> {
         WsIoServerNamespaceBroadcastOperator::new(Arc::clone(self))
             .disconnect()
             .await
     }
 
-    pub async fn emit<D: Serialize>(self: &Arc<Self>, event: impl AsRef<str>, data: Option<&D>) -> Result<()> {
+    pub async fn emit<D: Serialize>(self: &Arc<Self>, event: impl AsRef<str>, data: Option<&D>) -> WsIoResult<()> {
         WsIoServerNamespaceBroadcastOperator::new(Arc::clone(self))
             .emit(event, data)
             .await
@@ -513,7 +504,10 @@ mod tests {
         time::Duration,
     };
 
-    use anyhow::bail;
+    use anyhow::{
+        Result,
+        bail,
+    };
     use async_trait::async_trait;
     use bytes::Bytes;
     use http::{
@@ -558,7 +552,10 @@ mod tests {
         }
 
         async fn encode(&self, bytes: &[u8]) -> Result<Bytes> {
-            if matches!(WsIoPacketCodec::Msgpack.decode(bytes)?.r#type, WsIoPacketType::Init) {
+            if matches!(
+                WsIoPacketCodec::Msgpack.decode(&Bytes::copy_from_slice(bytes))?.r#type,
+                WsIoPacketType::Init
+            ) {
                 let (alive_tx, alive_rx) = mpsc::unbounded_channel::<()>();
                 self.started_tx.send(alive_rx).unwrap();
                 let _alive = alive_tx;

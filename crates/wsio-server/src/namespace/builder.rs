@@ -17,6 +17,10 @@ use super::{
 use crate::{
     connection::WsIoServerConnection,
     core::{
+        error::{
+            WsIoError,
+            WsIoResult,
+        },
         packet::{
             codecs::WsIoPacketCodec,
             transformers::WsIoPacketTransformer,
@@ -57,6 +61,7 @@ impl WsIoServerNamespaceBuilder {
                 init_response_handler_timeout: runtime.config.init_response_handler_timeout,
                 init_response_timeout: runtime.config.init_response_timeout,
                 max_outgoing_message_size: runtime.config.max_outgoing_message_size,
+                max_pending_event_bytes: runtime.config.max_pending_event_bytes,
                 middleware: None,
                 middleware_execution_timeout: runtime.config.middleware_execution_timeout,
                 on_connect_handler: None,
@@ -114,6 +119,11 @@ impl WsIoServerNamespaceBuilder {
 
     pub fn max_outgoing_message_size(mut self, max_outgoing_message_size: usize) -> Self {
         self.config.max_outgoing_message_size = max_outgoing_message_size;
+        self
+    }
+
+    pub fn max_pending_event_bytes(mut self, max_pending_event_bytes: usize) -> Self {
+        self.config.max_pending_event_bytes = max_pending_event_bytes;
         self
     }
 
@@ -175,12 +185,13 @@ impl WsIoServerNamespaceBuilder {
     ///
     /// Fails if [`resolve_path`] or [`validate_transport_config`] rejects the settings, or the
     /// path is already registered.
-    pub fn register(mut self) -> Result<Arc<WsIoServerNamespace>> {
+    pub fn register(mut self) -> WsIoResult<Arc<WsIoServerNamespace>> {
         self.config.path = resolve_path(&self.config.path)?;
         validate_transport_config(
             &self.config.websocket_config,
             self.config.channel_capacity,
             self.config.max_outgoing_message_size,
+            self.config.max_pending_event_bytes,
         )?;
 
         let namespace = WsIoServerNamespace::new(self.config, &self.runtime);
@@ -227,7 +238,11 @@ impl WsIoServerNamespaceBuilder {
             let handler = Arc::clone(&handler);
             Box::pin(async move {
                 handler(connection)
-                    .await?
+                    .await
+                    .map_err(|source| WsIoError::Handler {
+                        handler: "init request",
+                        source: source.into(),
+                    })?
                     .map(|data| packet_codec.encode_data(&data))
                     .transpose()
             })
@@ -256,6 +271,10 @@ impl WsIoServerNamespaceBuilder {
                     bytes.map(|bytes| packet_codec.decode_data(bytes)).transpose()?,
                 )
                 .await
+                .map_err(|source| WsIoError::Handler {
+                    handler: "init response",
+                    source: source.into(),
+                })
             })
         }));
 

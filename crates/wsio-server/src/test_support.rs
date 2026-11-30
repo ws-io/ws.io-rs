@@ -54,7 +54,7 @@ pub(crate) async fn park_until_dropped(
 /// Completes the server handshake through the namespace codec and transformer.
 pub(crate) async fn ready_connection(
     namespace: &Arc<WsIoServerNamespace>,
-) -> (Arc<WsIoServerConnection>, tokio::sync::mpsc::Receiver<Arc<Message>>) {
+) -> (Arc<WsIoServerConnection>, tokio::sync::mpsc::Receiver<Message>) {
     let (connection, mut messages, _events) =
         WsIoServerConnection::new(HeaderMap::new(), Arc::clone(namespace), Uri::from_static("/ws.io"));
 

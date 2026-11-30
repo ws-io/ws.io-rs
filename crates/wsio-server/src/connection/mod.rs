@@ -13,13 +13,10 @@ use std::{
             Ordering,
         },
     },
+    time::Duration,
 };
 
-use anyhow::{
-    Result,
-    anyhow,
-    bail,
-};
+use anyhow::Result;
 use bytes::Bytes;
 use foldhash::HashSet;
 use futures_util::FutureExt;
@@ -38,9 +35,12 @@ use serde::{
 };
 use tokio::{
     select,
+    sync::mpsc::error::TrySendError,
     time::{
+        Instant,
         sleep,
         timeout,
+        timeout_at,
     },
 };
 use tokio_tungstenite::tungstenite::Message;
@@ -54,14 +54,21 @@ use self::extensions::ConnectionExtensions;
 use crate::{
     WsIoServer,
     core::{
+        error::{
+            WsIoError,
+            WsIoResult,
+        },
         event::registry::WsIoEventRegistry,
         packet::{
             WsIoPacket,
             WsIoPacketType,
         },
         traits::task::spawner::TaskSpawner,
+        transport::{
+            PendingEvent,
+            PendingEventBudget,
+        },
         types::BoxAsyncUnaryResultHandler,
-        utils::task::abort_locked_task,
     },
     namespace::{
         WsIoServerNamespace,
@@ -83,18 +90,19 @@ enum ConnectionState {
 
 pub struct WsIoServerConnection {
     cancel_token: CancellationToken,
-    event_dispatcher_task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
-    event_queue_tx: tokio::sync::mpsc::Sender<WsIoPacket>,
+    event_dispatcher_task: parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    event_queue_tx: tokio::sync::mpsc::Sender<PendingEvent>,
     event_registry: WsIoEventRegistry<WsIoServerConnection>,
     #[cfg(feature = "connection-extensions")]
     extensions: ConnectionExtensions,
     headers: HeaderMap,
     id: u64,
-    init_timeout_task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    init_timeout_task: parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>,
     joined_rooms: parking_lot::Mutex<HashSet<String>>,
-    message_tx: tokio::sync::mpsc::Sender<Arc<Message>>,
+    message_tx: tokio::sync::mpsc::Sender<Message>,
     namespace: Arc<WsIoServerNamespace>,
-    on_close_handler: tokio::sync::Mutex<Option<BoxAsyncUnaryResultHandler<Self>>>,
+    on_close_handler: parking_lot::Mutex<Option<BoxAsyncUnaryResultHandler<Self>>>,
+    pending_event_budget: PendingEventBudget,
     request_uri: Uri,
     state: AtomicEnumCell<ConnectionState>,
 }
@@ -102,36 +110,21 @@ pub struct WsIoServerConnection {
 impl FmtDebug for WsIoServerConnection {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let event_dispatcher_task = match self.event_dispatcher_task.try_lock() {
-            Ok(task) => {
-                if task.is_some() {
-                    "<task>"
-                } else {
-                    "<none>"
-                }
-            },
-            Err(_) => "<locked>",
+            Some(task) if task.is_some() => "<task>",
+            Some(_) => "<none>",
+            None => "<locked>",
         };
 
         let init_timeout_task = match self.init_timeout_task.try_lock() {
-            Ok(task) => {
-                if task.is_some() {
-                    "<task>"
-                } else {
-                    "<none>"
-                }
-            },
-            Err(_) => "<locked>",
+            Some(task) if task.is_some() => "<task>",
+            Some(_) => "<none>",
+            None => "<locked>",
         };
 
         let on_close_handler = match self.on_close_handler.try_lock() {
-            Ok(handler) => {
-                if handler.is_some() {
-                    "<handler>"
-                } else {
-                    "<none>"
-                }
-            },
-            Err(_) => "<locked>",
+            Some(handler) if handler.is_some() => "<handler>",
+            Some(_) => "<none>",
+            None => "<locked>",
         };
 
         let mut debug = f.debug_struct("WsIoServerConnection");
@@ -142,6 +135,7 @@ impl FmtDebug for WsIoServerConnection {
             .field("headers", &self.headers)
             .field("message_tx", &self.message_tx)
             .field("event_queue_tx", &self.event_queue_tx)
+            .field("pending_event_budget", &self.pending_event_budget)
             .field("event_dispatcher_task", &event_dispatcher_task)
             .field("cancel_token", &"<cancel_token>")
             .field("namespace", &"<namespace>")
@@ -176,13 +170,14 @@ impl WsIoServerConnection {
         request_uri: Uri,
     ) -> (
         Arc<Self>,
-        tokio::sync::mpsc::Receiver<Arc<Message>>,
-        tokio::sync::mpsc::Receiver<WsIoPacket>,
+        tokio::sync::mpsc::Receiver<Message>,
+        tokio::sync::mpsc::Receiver<PendingEvent>,
     ) {
         let channel_capacity = namespace.config.channel_capacity;
         let (event_queue_tx, event_queue_rx) = tokio::sync::mpsc::channel(channel_capacity);
         let (message_tx, message_rx) = tokio::sync::mpsc::channel(channel_capacity);
         let id = NEXT_CONNECTION_ID.fetch_add(1, Ordering::Relaxed);
+        let pending_event_budget = PendingEventBudget::new(namespace.config.max_pending_event_bytes);
 
         #[cfg(feature = "tracing")]
         tracing::debug!(
@@ -195,18 +190,19 @@ impl WsIoServerConnection {
         (
             Arc::new(Self {
                 cancel_token: namespace.cancel_token.child_token(),
-                event_dispatcher_task: tokio::sync::Mutex::new(None),
+                event_dispatcher_task: parking_lot::Mutex::new(None),
                 event_queue_tx,
                 event_registry: WsIoEventRegistry::new(),
                 #[cfg(feature = "connection-extensions")]
                 extensions: ConnectionExtensions::new(),
                 headers,
                 id,
-                init_timeout_task: tokio::sync::Mutex::new(None),
+                init_timeout_task: parking_lot::Mutex::new(None),
                 joined_rooms: parking_lot::Mutex::new(HashSet::default()),
                 message_tx,
                 namespace,
-                on_close_handler: tokio::sync::Mutex::new(None),
+                on_close_handler: parking_lot::Mutex::new(None),
+                pending_event_budget,
                 request_uri,
                 state: AtomicEnumCell::new(ConnectionState::Created),
             }),
@@ -216,7 +212,7 @@ impl WsIoServerConnection {
     }
 
     #[inline]
-    async fn handle_event_packet(self: &Arc<Self>, packet: WsIoPacket) -> Result<()> {
+    async fn handle_event_packet(self: &Arc<Self>, packet: WsIoPacket, decoded_len: usize) -> WsIoResult<()> {
         #[cfg(feature = "tracing")]
         tracing::trace!(
             connection_id = self.id,
@@ -228,11 +224,14 @@ impl WsIoServerConnection {
         select! {
             biased;
             () = self.cancel_token.cancelled() => Ok(()),
-            result = self.event_queue_tx.send(packet) => result.map_err(|_| anyhow!("event dispatcher is closed")),
+            result = async {
+                let permit = self.pending_event_budget.acquire(decoded_len).await;
+                self.event_queue_tx.send((packet, permit)).await
+            } => result.map_err(|_| WsIoError::invalid_state("dispatch event", ConnectionState::Closed)),
         }
     }
 
-    async fn handle_init_packet(self: &Arc<Self>, packet_data: Option<&[u8]>) -> Result<()> {
+    async fn handle_init_packet(self: &Arc<Self>, packet_data: Option<&[u8]>) -> WsIoResult<()> {
         self.state
             .try_transition(ConnectionState::AwaitingInit, ConnectionState::Initiating)
             .map_err(|error| {
@@ -243,87 +242,75 @@ impl WsIoServerConnection {
                     "received init packet in invalid server connection state"
                 );
 
-                anyhow!("Received init packet in invalid state: {:?}", error.actual)
+                WsIoError::Protocol(format!("Received init packet in invalid state: {:?}", error.actual))
             })?;
 
         #[cfg(feature = "tracing")]
         tracing::debug!(connection_id = self.id, "received client init packet");
 
-        abort_locked_task(&self.init_timeout_task).await;
+        let init_timeout_task = self.init_timeout_task.lock().take();
+        if let Some(init_timeout_task) = init_timeout_task {
+            init_timeout_task.abort();
+        }
 
         if let Some(init_response_handler) = &self.namespace.config.init_response_handler {
-            match timeout(
+            self.with_timeout(
+                "init response handler",
                 self.namespace.config.init_response_handler_timeout,
                 init_response_handler(Arc::clone(self), packet_data, &self.namespace.config.packet_codec),
             )
-            .await
-            {
-                Ok(result) => result?,
-                Err(err) => {
-                    #[cfg(feature = "tracing")]
-                    tracing::warn!(
-                        connection_id = self.id,
-                        error = %err,
-                        "server init response handler timed out"
-                    );
-
-                    return Err(err.into());
-                },
-            }
+            .await?;
         }
 
         self.state
-            .try_transition(ConnectionState::Initiating, ConnectionState::Activating)?;
+            .try_transition(ConnectionState::Initiating, ConnectionState::Activating)
+            .map_err(|error| WsIoError::invalid_state("activate connection", error.actual))?;
 
         if let Some(middleware) = &self.namespace.config.middleware {
-            match timeout(
+            self.with_timeout(
+                "middleware",
                 self.namespace.config.middleware_execution_timeout,
-                middleware(Arc::clone(self)),
-            )
-            .await
-            {
-                Ok(result) => result?,
-                Err(err) => {
-                    #[cfg(feature = "tracing")]
-                    tracing::warn!(connection_id = self.id, error = %err, "server middleware timed out");
-                    return Err(err.into());
+                async {
+                    middleware(Arc::clone(self)).await.map_err(|source| WsIoError::Handler {
+                        handler: "middleware",
+                        source: source.into(),
+                    })
                 },
-            }
+            )
+            .await?;
 
             // Abort before on-connect if middleware closed the connection.
-            self.state.ensure(ConnectionState::Activating, |state| {
-                format!("Cannot activate connection in invalid state: {state:?}")
-            })?;
+            self.ensure_state(ConnectionState::Activating, "activate connection")?;
         }
 
         if let Some(on_connect_handler) = &self.namespace.config.on_connect_handler {
-            match timeout(
+            self.with_timeout(
+                "on_connect handler",
                 self.namespace.config.on_connect_handler_timeout,
-                on_connect_handler(Arc::clone(self)),
-            )
-            .await
-            {
-                Ok(result) => result?,
-                Err(err) => {
-                    #[cfg(feature = "tracing")]
-                    tracing::warn!(connection_id = self.id, error = %err, "server on-connect handler timed out");
-                    return Err(err.into());
+                async {
+                    on_connect_handler(Arc::clone(self))
+                        .await
+                        .map_err(|source| WsIoError::Handler {
+                            handler: "on_connect",
+                            source: source.into(),
+                        })
                 },
-            }
+            )
+            .await?;
         }
 
         // Queue Ready before allowing event sends or publishing the connection.
-        self.state.ensure(ConnectionState::Activating, |state| {
-            format!("Cannot activate connection in invalid state: {state:?}")
-        })?;
-
+        self.ensure_state(ConnectionState::Activating, "activate connection")?;
         self.send_packet(&WsIoPacket::new_ready()).await?;
-
         self.state
-            .try_transition(ConnectionState::Activating, ConnectionState::Ready)?;
+            .try_transition(ConnectionState::Activating, ConnectionState::Ready)
+            .map_err(|error| WsIoError::invalid_state("activate connection", error.actual))?;
 
         if !self.namespace.insert_connection(self) {
-            bail!("Cannot initialize connection while namespace is shutting down");
+            return Err(WsIoError::InvalidState {
+                action: "initialize connection",
+                state: "namespace shutting down".to_owned(),
+            });
         }
 
         #[cfg(feature = "tracing")]
@@ -336,7 +323,34 @@ impl WsIoServerConnection {
         Ok(())
     }
 
-    async fn send_packet(&self, packet: &WsIoPacket) -> Result<()> {
+    /// Awaits a setup callback within `duration`; a timeout drops it.
+    async fn with_timeout<T>(
+        &self,
+        operation: &'static str,
+        duration: Duration,
+        future: impl Future<Output = WsIoResult<T>>,
+    ) -> WsIoResult<T> {
+        timeout(duration, future).await.unwrap_or_else(|_| {
+            #[cfg(feature = "tracing")]
+            tracing::warn!(connection_id = self.id, operation, "server setup callback timed out");
+            Err(WsIoError::Timeout {
+                operation,
+                timeout: duration,
+            })
+        })
+    }
+
+    #[inline]
+    fn ensure_state(&self, expected: ConnectionState, action: &'static str) -> WsIoResult<()> {
+        let state = self.state.get();
+        if state != expected {
+            return Err(WsIoError::invalid_state(action, state));
+        }
+
+        Ok(())
+    }
+
+    async fn send_packet(&self, packet: &WsIoPacket) -> WsIoResult<()> {
         self.send_message(self.namespace.encode_packet_to_message(packet).await?)
             .await
     }
@@ -351,7 +365,7 @@ impl WsIoServerConnection {
         self.cancel_token.cancel();
 
         // Stop event dispatch before mutating namespace and room membership.
-        let event_dispatcher_task = self.event_dispatcher_task.lock().await.take();
+        let event_dispatcher_task = self.event_dispatcher_task.lock().take();
         if let Some(event_dispatcher_task) = event_dispatcher_task {
             event_dispatcher_task.abort();
             let _ = event_dispatcher_task.await;
@@ -365,9 +379,12 @@ impl WsIoServerConnection {
             self.namespace.remove_connection_id_from_room(room_name, self.id);
         }
 
-        abort_locked_task(&self.init_timeout_task).await;
+        let init_timeout_task = self.init_timeout_task.lock().take();
+        if let Some(init_timeout_task) = init_timeout_task {
+            init_timeout_task.abort();
+        }
 
-        let on_close_handler = self.on_close_handler.lock().await.take();
+        let on_close_handler = self.on_close_handler.lock().take();
         if let Some(on_close_handler) = on_close_handler
             && let Err(_err) = timeout(
                 self.namespace.config.on_close_handler_timeout,
@@ -379,28 +396,41 @@ impl WsIoServerConnection {
             tracing::warn!(connection_id = self.id, error = %_err, "server close handler timed out");
         }
 
+        // Handlers may capture this connection; dropping them breaks the reference cycle.
+        self.event_registry.close();
         self.state.store(ConnectionState::Closed);
 
         #[cfg(feature = "tracing")]
         tracing::debug!(connection_id = self.id, "server connection closed");
     }
 
-    pub(super) async fn emit_event_message(&self, message: Arc<Message>) -> Result<()> {
-        self.state.ensure(ConnectionState::Ready, |state| {
-            format!("Cannot emit in invalid state: {state:?}")
-        })?;
+    pub(super) async fn emit_event_message(&self, message: Message) -> WsIoResult<()> {
+        self.ensure_state(ConnectionState::Ready, "emit")?;
 
         self.send_message(message).await
     }
 
-    pub(super) async fn handle_incoming_packet(self: &Arc<Self>, encoded_packet: Bytes) -> Result<()> {
-        let packet = {
+    /// Queues an event without waiting; a connection that is not ready reports `Closed`.
+    pub(crate) fn try_emit_event_message(&self, message: Message) -> Result<(), TrySendError<Message>> {
+        if !self.is_ready() {
+            return Err(TrySendError::Closed(message));
+        }
+
+        self.message_tx.try_send(message)
+    }
+
+    pub(super) async fn handle_incoming_packet(self: &Arc<Self>, encoded_packet: Bytes) -> WsIoResult<()> {
+        let (packet, decoded_len) = {
             let encoded_packet = self.namespace.config.packet_transformer.decode(encoded_packet).await?;
             match self.namespace.config.packet_codec.decode(&encoded_packet) {
-                Ok(packet) => packet,
+                Ok(packet) => (packet, encoded_packet.len()),
                 Err(err) => {
                     #[cfg(feature = "tracing")]
-                    tracing::debug!(connection_id = self.id, error = %err, "failed to decode client packet");
+                    tracing::debug!(
+                        connection_id = self.id,
+                        error = &err as &(dyn std::error::Error + 'static),
+                        "failed to decode client packet"
+                    );
                     return Err(err);
                 },
             }
@@ -409,7 +439,7 @@ impl WsIoServerConnection {
         match &packet.r#type {
             WsIoPacketType::Event => {
                 if self.is_ready() {
-                    return self.handle_event_packet(packet).await;
+                    return self.handle_event_packet(packet, decoded_len).await;
                 }
 
                 Ok(())
@@ -419,68 +449,65 @@ impl WsIoServerConnection {
         }
     }
 
-    pub(super) async fn init(self: &Arc<Self>) -> Result<()> {
-        self.state.ensure(ConnectionState::Created, |state| {
-            format!("Cannot init connection in invalid state: {state:?}")
-        })?;
+    pub(super) async fn init(self: &Arc<Self>) -> WsIoResult<()> {
+        self.ensure_state(ConnectionState::Created, "init connection")?;
 
         #[cfg(feature = "tracing")]
         tracing::debug!(connection_id = self.id, "initializing server connection");
 
         let init_request_data = if let Some(init_request_handler) = &self.namespace.config.init_request_handler {
-            match timeout(
+            self.with_timeout(
+                "init request handler",
                 self.namespace.config.init_request_handler_timeout,
                 init_request_handler(Arc::clone(self), &self.namespace.config.packet_codec),
             )
-            .await
-            {
-                Ok(result) => result?,
-                Err(err) => {
-                    #[cfg(feature = "tracing")]
-                    tracing::warn!(
-                        connection_id = self.id,
-                        error = %err,
-                        "server init request handler timed out"
-                    );
-
-                    return Err(err.into());
-                },
-            }
+            .await?
         } else {
             None
         };
 
         self.state
-            .try_transition(ConnectionState::Created, ConnectionState::AwaitingInit)?;
+            .try_transition(ConnectionState::Created, ConnectionState::AwaitingInit)
+            .map_err(|error| WsIoError::invalid_state("init connection", error.actual))?;
 
         let connection = Arc::clone(self);
-        *self.init_timeout_task.lock().await = Some(tokio::task::spawn(async move {
+        let init_timeout_task = tokio::task::spawn(async move {
             sleep(connection.namespace.config.init_response_timeout).await;
-            if connection.state.is(ConnectionState::AwaitingInit) {
+            // Excludes `handle_init_packet`, which leaves AwaitingInit through the same atomic transition.
+            if connection
+                .state
+                .try_transition(ConnectionState::AwaitingInit, ConnectionState::Closing)
+                .is_ok()
+            {
                 #[cfg(feature = "tracing")]
                 tracing::warn!(
                     connection_id = connection.id,
                     "timed out waiting for client init response packet"
                 );
 
-                connection.close();
+                connection.close_transport(ConnectionState::AwaitingInit);
             }
-        }));
+        });
+
+        *self.init_timeout_task.lock() = Some(init_timeout_task);
 
         self.send_packet(&WsIoPacket::new_init(init_request_data)).await
     }
 
-    pub(super) async fn send_message(&self, message: Arc<Message>) -> Result<()> {
-        Ok(self.message_tx.send(message).await?)
+    pub(super) async fn send_message(&self, message: Message) -> WsIoResult<()> {
+        self.message_tx
+            .send(message)
+            .await
+            .map_err(|_| WsIoError::invalid_state("send message", ConnectionState::Closed))
     }
 
-    pub(super) async fn start_event_dispatcher(
+    pub(super) fn start_event_dispatcher(
         self: &Arc<Self>,
-        mut event_queue_rx: tokio::sync::mpsc::Receiver<WsIoPacket>,
+        mut event_queue_rx: tokio::sync::mpsc::Receiver<PendingEvent>,
     ) {
         let cancel_token = self.cancel_token();
         let connection = Arc::clone(self);
-        *self.event_dispatcher_task.lock().await = Some(tokio::task::spawn(async move {
+        let event_dispatcher_task = tokio::task::spawn(async move {
             let dispatcher = async {
                 loop {
                     let event_packet = select! {
@@ -489,7 +516,8 @@ impl WsIoServerConnection {
                         event_packet = event_queue_rx.recv() => event_packet,
                     };
 
-                    let Some(event_packet) = event_packet else {
+                    // The permit is released when this iteration ends, after dispatch.
+                    let Some((event_packet, _pending_event_permit)) = event_packet else {
                         break;
                     };
 
@@ -515,7 +543,7 @@ impl WsIoServerConnection {
                         #[cfg(feature = "tracing")]
                         tracing::warn!(
                             connection_id = connection.id,
-                            error = %_err,
+                            error = &_err as &(dyn std::error::Error + 'static),
                             "server event dispatcher failed; closing connection"
                         );
 
@@ -534,7 +562,9 @@ impl WsIoServerConnection {
 
                 connection.close();
             }
-        }));
+        });
+
+        *self.event_dispatcher_task.lock() = Some(event_dispatcher_task);
     }
 
     /// Requests transport closure without sending a ws.io protocol Disconnect.
@@ -554,6 +584,11 @@ impl WsIoServerConnection {
             return;
         };
 
+        self.close_transport(_previous);
+    }
+
+    /// Runs the side effects of entering Closing; the caller must have performed that transition.
+    fn close_transport(&self, _previous: ConnectionState) {
         #[cfg(feature = "tracing")]
         tracing::debug!(connection_id = self.id, state = ?_previous, "closing server connection");
 
@@ -561,7 +596,7 @@ impl WsIoServerConnection {
         self.cancel_token.cancel();
 
         // Best effort: if the queue is full, cancellation still ends the transport after the grace period.
-        let _ = self.message_tx.try_send(Arc::new(Message::Close(None)));
+        let _ = self.message_tx.try_send(Message::Close(None));
     }
 
     /// Attempts to queue a protocol Disconnect within `disconnect_timeout`, then requests closure.
@@ -569,18 +604,26 @@ impl WsIoServerConnection {
     /// Packet transformation and queue backpressure share this timeout. Transport shutdown has
     /// a separate grace period of the same duration. Peer receipt is not guaranteed.
     pub async fn disconnect(&self) {
+        self.disconnect_after(
+            self.send_packet(&WsIoPacket::new_disconnect()),
+            Instant::now().checked_add(self.namespace.config.disconnect_timeout),
+        )
+        .await;
+    }
+
+    /// Same as [`Self::disconnect`] with an already encoded Disconnect packet, queued before `deadline`.
+    pub(crate) async fn disconnect_with_message(&self, message: Message, deadline: Option<Instant>) {
+        self.disconnect_after(self.send_message(message), deadline).await;
+    }
+
+    async fn disconnect_after(&self, send_disconnect: impl Future<Output = WsIoResult<()>>, deadline: Option<Instant>) {
         #[cfg(feature = "tracing")]
         tracing::debug!(connection_id = self.id, "disconnecting server connection");
 
-        let disconnect_packet = WsIoPacket::new_disconnect();
-        let cancel_token = self.cancel_token();
         select! {
             biased;
-            () = cancel_token.cancelled() => {},
-            _ = timeout(
-                self.namespace.config.disconnect_timeout,
-                self.send_packet(&disconnect_packet),
-            ) => {},
+            () = self.cancel_token.cancelled() => {},
+            _ = until_deadline(deadline, send_disconnect) => {},
         }
 
         self.close();
@@ -590,7 +633,7 @@ impl WsIoServerConnection {
     ///
     /// The transformed packet must fit the configured outgoing message limit.
     /// Success is not a delivery acknowledgement.
-    pub async fn emit<D: Serialize>(&self, event: impl AsRef<str>, data: Option<&D>) -> Result<()> {
+    pub async fn emit<D: Serialize>(&self, event: impl AsRef<str>, data: Option<&D>) -> WsIoResult<()> {
         self.emit_event_message(
             self.namespace
                 .encode_packet_to_message(&WsIoPacket::new_event(
@@ -654,13 +697,13 @@ impl WsIoServerConnection {
     }
 
     #[inline]
-    pub fn leave(self: &Arc<Self>, room_names: impl IntoIterator<Item = impl Into<String>>) {
+    pub fn leave(self: &Arc<Self>, room_names: impl IntoIterator<Item = impl AsRef<str>>) {
         for room_name in room_names {
-            let room_name = room_name.into();
+            let room_name = room_name.as_ref();
             {
                 let mut joined_rooms = self.joined_rooms.lock();
-                self.namespace.remove_connection_id_from_room(&room_name, self.id);
-                joined_rooms.remove(&room_name);
+                self.namespace.remove_connection_id_from_room(room_name, self.id);
+                joined_rooms.remove(room_name);
             }
 
             #[cfg(feature = "tracing")]
@@ -692,12 +735,13 @@ impl WsIoServerConnection {
         self.event_registry.on(event.as_ref(), handler)
     }
 
-    pub async fn on_close<H, Fut>(&self, handler: H)
+    pub fn on_close<H, Fut>(&self, handler: H)
     where
         H: Fn(Arc<WsIoServerConnection>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<()>> + Send + 'static,
     {
-        *self.on_close_handler.lock().await = Some(Box::new(move |connection| Box::pin(handler(connection))));
+        let handler: BoxAsyncUnaryResultHandler<Self> = Box::new(move |connection| Box::pin(handler(connection)));
+        *self.on_close_handler.lock() = Some(handler);
     }
 
     pub fn request_uri(&self) -> &Uri {
@@ -722,6 +766,15 @@ impl WsIoServerConnection {
 
 static NEXT_CONNECTION_ID: AtomicU64 = AtomicU64::new(0);
 
+/// Runs `future` until `deadline`, or without a limit when the deadline overflowed (for example a
+/// `Duration::MAX` timeout); returns `None` if the deadline passed first.
+pub(crate) async fn until_deadline<F: Future>(deadline: Option<Instant>, future: F) -> Option<F::Output> {
+    match deadline {
+        Some(deadline) => timeout_at(deadline, future).await.ok(),
+        None => Some(future.await),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::{
@@ -730,6 +783,7 @@ mod tests {
         time::Duration,
     };
 
+    use anyhow::bail;
     use async_trait::async_trait;
     use futures_util::poll;
     use tokio::{
@@ -773,7 +827,10 @@ mod tests {
         }
 
         async fn encode(&self, bytes: &[u8]) -> Result<Bytes> {
-            if matches!(WsIoPacketCodec::Msgpack.decode(bytes)?.r#type, WsIoPacketType::Ready) {
+            if matches!(
+                WsIoPacketCodec::Msgpack.decode(&Bytes::copy_from_slice(bytes))?.r#type,
+                WsIoPacketType::Ready
+            ) {
                 self.started_tx.send(()).unwrap();
                 self.release.acquire().await?.forget();
             }
@@ -787,8 +844,8 @@ mod tests {
     ) -> (
         WsIoServer,
         Arc<WsIoServerConnection>,
-        tokio::sync::mpsc::Receiver<Arc<Message>>,
-        tokio::sync::mpsc::Receiver<WsIoPacket>,
+        tokio::sync::mpsc::Receiver<Message>,
+        tokio::sync::mpsc::Receiver<PendingEvent>,
     ) {
         let server = WsIoServer::builder().channel_capacity(1).build().unwrap();
         let (connection, messages, events) = WsIoServerConnection::new(
@@ -800,7 +857,7 @@ mod tests {
         (server, connection, messages, events)
     }
 
-    async fn incoming(connection: &Arc<WsIoServerConnection>, packet: WsIoPacket) -> Result<()> {
+    async fn incoming(connection: &Arc<WsIoServerConnection>, packet: WsIoPacket) -> WsIoResult<()> {
         let config = &connection.namespace.config;
         let encoded_packet = config
             .packet_transformer
@@ -820,7 +877,7 @@ mod tests {
         config.packet_codec.decode(&bytes).unwrap()
     }
 
-    async fn ready(connection: &Arc<WsIoServerConnection>, messages: &mut tokio::sync::mpsc::Receiver<Arc<Message>>) {
+    async fn ready(connection: &Arc<WsIoServerConnection>, messages: &mut tokio::sync::mpsc::Receiver<Message>) {
         connection.init().await.unwrap();
         messages.try_recv().unwrap();
         incoming(connection, WsIoPacket::new_init(None)).await.unwrap();
@@ -860,7 +917,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(events.try_recv().unwrap().key.as_deref(), Some("accepted"));
+        assert_eq!(events.try_recv().unwrap().0.key.as_deref(), Some("accepted"));
         connection.close();
         assert!(connection.emit("e", None::<&()>).await.is_err());
         assert!(incoming(&connection, WsIoPacket::new_init(None)).await.is_err());
@@ -940,7 +997,7 @@ mod tests {
         tokio::task::yield_now().await;
         assert!(connection.is_ready());
         assert!(!connection.cancel_token.is_cancelled());
-        assert!(connection.init_timeout_task.lock().await.is_none());
+        assert!(connection.init_timeout_task.lock().is_none());
         connection.cleanup().await;
     }
 
@@ -980,22 +1037,25 @@ mod tests {
                     }
                 });
 
-                if matches!(stage, SetupStage::InitRequest) {
-                    assert!(
-                        timeout(TEST_TIMEOUT, connection.init()).await.unwrap().is_err(),
-                        "{stage:?}, stalls: {stalls}"
-                    );
+                let error = if matches!(stage, SetupStage::InitRequest) {
+                    timeout(TEST_TIMEOUT, connection.init()).await.unwrap().unwrap_err()
                 } else {
                     connection.init().await.unwrap();
                     messages.try_recv().unwrap();
-                    assert!(
-                        timeout(TEST_TIMEOUT, incoming(&connection, WsIoPacket::new_init(None)))
-                            .await
-                            .unwrap()
-                            .is_err(),
-                        "{stage:?}, stalls: {stalls}"
-                    );
-                }
+                    timeout(TEST_TIMEOUT, incoming(&connection, WsIoPacket::new_init(None)))
+                        .await
+                        .unwrap()
+                        .unwrap_err()
+                };
+
+                assert!(
+                    if stalls {
+                        matches!(error, WsIoError::Timeout { .. })
+                    } else {
+                        matches!(error, WsIoError::Handler { .. })
+                    },
+                    "{stage:?}, stalls: {stalls}: {error:?}"
+                );
 
                 assert!(!connection.is_ready(), "{stage:?}, stalls: {stalls}");
                 assert!(messages.try_recv().is_err(), "{stage:?}, stalls: {stalls}");
@@ -1039,10 +1099,7 @@ mod tests {
             new_connection(|builder| builder.disconnect_timeout(Duration::from_secs(1)));
 
         ready(&connection, &mut messages).await;
-        connection
-            .send_message(Arc::new(Message::Binary(Bytes::new())))
-            .await
-            .unwrap();
+        connection.send_message(Message::Binary(Bytes::new())).await.unwrap();
 
         incoming(&connection, WsIoPacket::new_event("first", None))
             .await
@@ -1053,8 +1110,59 @@ mod tests {
         timeout(TEST_TIMEOUT, connection.disconnect()).await.unwrap();
         timeout(TEST_TIMEOUT, blocked).await.unwrap().unwrap();
         assert!(connection.cancel_token.is_cancelled());
-        assert_eq!(events.try_recv().unwrap().key.as_deref(), Some("first"));
+        assert_eq!(events.try_recv().unwrap().0.key.as_deref(), Some("first"));
         assert!(events.try_recv().is_err());
+        connection.cleanup().await;
+    }
+
+    #[tokio::test]
+    async fn pending_event_budget_is_held_until_dispatch_finishes() {
+        // Budget for exactly two encoded events (the whole decoded buffer is charged); the count limit is not the bottleneck.
+        let event_size = WsIoPacketCodec::Msgpack
+            .encode(&WsIoPacket::new_event(
+                "e",
+                Some(WsIoPacketCodec::Msgpack.encode_data(&7_u8).unwrap()),
+            ))
+            .unwrap()
+            .len();
+        let (_server, connection, mut messages, events) =
+            new_connection(|builder| builder.channel_capacity(16).max_pending_event_bytes(2 * event_size));
+
+        ready(&connection, &mut messages).await;
+        let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel();
+        let release = Arc::new(Semaphore::new(0));
+        let handler_release = Arc::clone(&release);
+        connection.on("e", move |_, _: Arc<u8>| {
+            let started_tx = started_tx.clone();
+            let release = Arc::clone(&handler_release);
+            async move {
+                started_tx.send(()).unwrap();
+                release.acquire().await?.forget();
+                Ok(())
+            }
+        });
+
+        connection.start_event_dispatcher(events);
+        let event = || {
+            WsIoPacket::new_event(
+                "e",
+                Some(connection.namespace.config.packet_codec.encode_data(&7_u8).unwrap()),
+            )
+        };
+
+        incoming(&connection, event()).await.unwrap();
+        timeout(TEST_TIMEOUT, started_rx.recv()).await.unwrap().unwrap();
+        incoming(&connection, event()).await.unwrap();
+        let mut blocked = Box::pin(incoming(&connection, event()));
+        assert!(poll!(&mut blocked).is_pending());
+
+        release.add_permits(1);
+        timeout(TEST_TIMEOUT, blocked).await.unwrap().unwrap();
+        for _ in 0..2 {
+            timeout(TEST_TIMEOUT, started_rx.recv()).await.unwrap().unwrap();
+            release.add_permits(1);
+        }
+
         connection.cleanup().await;
     }
 
@@ -1065,17 +1173,15 @@ mod tests {
         connection.join(["room"]);
         let closes = Arc::new(AtomicUsize::new(0));
         let observed = Arc::clone(&closes);
-        connection
-            .on_close(move |connection| {
-                let observed = Arc::clone(&observed);
-                async move {
-                    assert_eq!(connection.namespace.connection_count(), 0);
-                    assert!(connection.joined_rooms.lock().is_empty());
-                    observed.fetch_add(1, Ordering::SeqCst);
-                    Ok(())
-                }
-            })
-            .await;
+        connection.on_close(move |connection| {
+            let observed = Arc::clone(&observed);
+            async move {
+                assert_eq!(connection.namespace.connection_count(), 0);
+                assert!(connection.joined_rooms.lock().is_empty());
+                observed.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        });
 
         let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel();
         let (alive_tx, mut alive_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -1083,7 +1189,7 @@ mod tests {
             park_until_dropped(started_tx.clone(), alive_tx.clone())
         });
 
-        connection.start_event_dispatcher(events).await;
+        connection.start_event_dispatcher(events);
         incoming(&connection, WsIoPacket::new_event("e", None)).await.unwrap();
         timeout(TEST_TIMEOUT, started_rx.recv()).await.unwrap().unwrap();
 
@@ -1101,8 +1207,23 @@ mod tests {
         connection.cleanup().await;
         assert_eq!(closes.load(Ordering::SeqCst), 1);
         assert_eq!(connection.server().unwrap().connection_count(), 0);
-        assert!(connection.event_dispatcher_task.lock().await.is_none());
+        assert!(connection.event_dispatcher_task.lock().is_none());
         assert_eq!(connection.state.get(), ConnectionState::Closed);
+    }
+
+    #[tokio::test]
+    async fn cleanup_releases_handlers_capturing_the_connection() {
+        let (_server, connection, _, _) = new_connection(|builder| builder);
+        let captured = Arc::clone(&connection);
+        connection.on("e", move |_, _: Arc<()>| {
+            let _connection = Arc::clone(&captured);
+            async { Ok(()) }
+        });
+
+        let weak = Arc::downgrade(&connection);
+        connection.cleanup().await;
+        drop(connection);
+        assert!(weak.upgrade().is_none());
     }
 
     #[tokio::test(start_paused = true)]
@@ -1110,12 +1231,10 @@ mod tests {
         let (_server, connection, _, _) =
             new_connection(|builder| builder.on_close_handler_timeout(Duration::from_secs(1)));
 
-        connection
-            .on_close(async |_| {
-                pending::<()>().await;
-                Ok(())
-            })
-            .await;
+        connection.on_close(async |_| {
+            pending::<()>().await;
+            Ok(())
+        });
 
         timeout(TEST_TIMEOUT, connection.cleanup()).await.unwrap();
         assert_eq!(connection.state.get(), ConnectionState::Closed);
@@ -1216,17 +1335,11 @@ mod tests {
         let (_server, connection, mut messages, _) = new_connection(|builder| builder);
         connection.init().await.unwrap();
         messages.try_recv().unwrap();
-        let watchdog = connection
-            .init_timeout_task
-            .lock()
-            .await
-            .as_ref()
-            .unwrap()
-            .abort_handle();
+        let watchdog = connection.init_timeout_task.lock().as_ref().unwrap().abort_handle();
 
         assert!(!watchdog.is_finished());
         connection.cleanup().await;
-        assert!(connection.init_timeout_task.lock().await.is_none());
+        assert!(connection.init_timeout_task.lock().is_none());
         timeout(TEST_TIMEOUT, async {
             while !watchdog.is_finished() {
                 tokio::task::yield_now().await;
