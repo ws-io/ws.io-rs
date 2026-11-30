@@ -578,7 +578,6 @@ mod tests {
                 }
 
                 assert_eq!(server.namespace_count(), 1);
-                // Remove through a spelling different from the registered one.
                 let removal = variants.into_iter().find(|&lookup| lookup != registered).unwrap();
                 server.remove_namespace(removal).await;
                 assert_eq!(server.namespace_count(), 0);

@@ -1009,7 +1009,6 @@ mod tests {
         reason = "an async closure would borrow its captures, which the `Fn -> Fut` bound rejects"
     )]
     async fn setup_errors_and_timeouts_do_not_register_connections() {
-        // Every awaited setup phase has its own failure/timeout boundary.
         for stage in [
             SetupStage::InitRequest,
             SetupStage::InitResponse,

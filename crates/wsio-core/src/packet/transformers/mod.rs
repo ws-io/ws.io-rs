@@ -48,11 +48,10 @@ enum WsIoPacketTransformerKind {
 /// (bits 5-7: version `1`, bits 1-4: algorithm, bit 0: compressed), a big-endian
 /// `u32` original length, and the raw or compressed payload. Packets below the
 /// compression threshold, or that compression does not shrink, are sent raw.
-/// With a Tokio runtime, compression and decompression at or above the blocking threshold run
-/// on Tokio's blocking pool, at most
-/// `available_parallelism` tasks at a time per transformer and its clones; dropping
-/// a [`Self::decode`] or [`Self::encode`] future does not stop work already submitted
-/// there. zstd contexts are reused across calls and clones.
+/// With a Tokio runtime, compression and decompression at or above the blocking threshold run on
+/// Tokio's blocking pool, at most `available_parallelism` tasks at a time per transformer and its
+/// clones; dropping a [`Self::decode`] or [`Self::encode`] future does not stop work already
+/// submitted there. zstd contexts are reused across calls and clones.
 #[derive(Clone, Default)]
 pub struct WsIoPacketTransformer {
     kind: WsIoPacketTransformerKind,
@@ -177,34 +176,34 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "packet-transformer-zstd")]
+    #[cfg(any(feature = "packet-transformer-lz4", feature = "packet-transformer-zstd"))]
     #[tokio::test]
-    async fn public_zstd_transformer_applies_config() {
-        let transformer = WsIoPacketTransformer::zstd(WsIoPacketZstdTransformerConfig {
-            compression_threshold: usize::MAX,
-            max_decompressed_size: 4,
-            ..WsIoPacketZstdTransformerConfig::default()
-        });
-
-        let wire = Bytes::from_static(&[0x22, 0, 0, 0, 4, b'd', b'a', b't', b'a']);
-        assert_eq!(transformer.encode(Bytes::from_static(b"data")).await.unwrap(), wire);
-        assert_eq!(transformer.decode(wire).await.unwrap().as_ref(), b"data");
-        assert!(transformer.encode(Bytes::from_static(b"large")).await.is_err());
-    }
-
-    #[cfg(feature = "packet-transformer-lz4")]
-    #[tokio::test]
-    async fn public_lz4_transformer_applies_config() {
-        let transformer = WsIoPacketTransformer::lz4(WsIoPacketLz4TransformerConfig {
-            compression_threshold: usize::MAX,
-            max_decompressed_size: 4,
-            ..WsIoPacketLz4TransformerConfig::default()
-        });
-
-        let wire = Bytes::from_static(&[0x24, 0, 0, 0, 4, b'd', b'a', b't', b'a']);
-        assert_eq!(transformer.encode(Bytes::from_static(b"data")).await.unwrap(), wire);
-        assert_eq!(transformer.decode(wire).await.unwrap().as_ref(), b"data");
-        assert!(transformer.encode(Bytes::from_static(b"large")).await.is_err());
+    async fn public_compression_constructors_apply_config() {
+        for (transformer, descriptor) in [
+            #[cfg(feature = "packet-transformer-zstd")]
+            (
+                WsIoPacketTransformer::zstd(WsIoPacketZstdTransformerConfig {
+                    compression_threshold: usize::MAX,
+                    max_decompressed_size: 4,
+                    ..WsIoPacketZstdTransformerConfig::default()
+                }),
+                0x22,
+            ),
+            #[cfg(feature = "packet-transformer-lz4")]
+            (
+                WsIoPacketTransformer::lz4(WsIoPacketLz4TransformerConfig {
+                    compression_threshold: usize::MAX,
+                    max_decompressed_size: 4,
+                    ..WsIoPacketLz4TransformerConfig::default()
+                }),
+                0x24,
+            ),
+        ] {
+            let wire = Bytes::from(vec![descriptor, 0, 0, 0, 4, b'd', b'a', b't', b'a']);
+            assert_eq!(transformer.encode(Bytes::from_static(b"data")).await.unwrap(), wire);
+            assert_eq!(transformer.decode(wire).await.unwrap().as_ref(), b"data");
+            assert!(transformer.encode(Bytes::from_static(b"large")).await.is_err());
+        }
     }
 
     #[cfg(all(feature = "packet-transformer-lz4", feature = "packet-transformer-zstd"))]

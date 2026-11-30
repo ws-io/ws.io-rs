@@ -16,16 +16,8 @@ use bytes::Bytes;
 #[async_trait]
 pub trait WsIoPacketCustomTransformer: Send + Sync + 'static {
     /// Decodes one transformed packet received from the WebSocket.
-    ///
-    /// # Errors
-    ///
-    /// Returns an implementation-defined error for unsupported or invalid input.
     async fn decode(&self, bytes: &[u8]) -> anyhow::Result<Bytes>;
 
     /// Encodes one codec packet before it is sent over the WebSocket.
-    ///
-    /// # Errors
-    ///
-    /// Returns an implementation-defined error for unsupported input.
     async fn encode(&self, bytes: &[u8]) -> anyhow::Result<Bytes>;
 }

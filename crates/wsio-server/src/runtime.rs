@@ -196,8 +196,6 @@ impl WsIoServerRuntime {
     }
 
     pub(crate) fn room_connection_count(&self, room_name: &str) -> u64 {
-        // TODO: Consider maintaining per-room counters if this query is needed for every message,
-        // rather than scanning namespaces and summing bitmap cardinalities on each call.
         self.namespaces
             .read()
             .values()

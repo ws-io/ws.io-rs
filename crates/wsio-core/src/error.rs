@@ -90,7 +90,6 @@ impl WsIoError {
         }
     }
 
-    /// `state` is recorded with its `Debug` representation.
     #[inline]
     pub fn invalid_state(action: &'static str, state: impl FmtDebug) -> Self {
         Self::InvalidState {

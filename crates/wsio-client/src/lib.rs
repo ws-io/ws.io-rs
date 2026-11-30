@@ -65,6 +65,8 @@ impl WsIoClient {
         self.0.cancel_token()
     }
 
+    /// Starts the runtime without waiting for a session. It reconnects until [`Self::disconnect`]
+    /// or a server disconnect packet stops it.
     pub async fn connect(&self) {
         self.0.connect().await;
     }
@@ -73,12 +75,11 @@ impl WsIoClient {
         self.0.disconnect().await;
     }
 
-    /// Encodes and queues an event without waiting for peer receipt.
+    /// Encodes and queues an event; success is not a delivery acknowledgement.
     ///
-    /// The transformed packet must fit the configured outgoing message limit.
-    /// Success is not a delivery acknowledgement.
-    /// Events are buffered across automatic reconnects, but discarded on explicit disconnect.
-    /// Disconnecting also cancels pending encoding and queue waits.
+    /// The transformed packet must fit [`WsIoClientBuilder::max_outgoing_message_size`].
+    /// Queued events survive automatic reconnects; disconnecting discards them and cancels
+    /// pending encoding and queue waits.
     pub async fn emit<D: Serialize>(&self, event: impl AsRef<str>, data: Option<&D>) -> WsIoResult<()> {
         self.0.emit(event.as_ref(), data).await
     }

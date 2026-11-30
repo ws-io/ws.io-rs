@@ -154,11 +154,10 @@ impl WsIoClientBuilder {
         self
     }
 
-    /// Sets the maximum outgoing Binary payload size after packet transformation, excluding frame headers.
+    /// Sets the maximum outgoing Binary payload size after codec encoding and transformation,
+    /// excluding frame headers; oversized packets fail before queueing.
     ///
-    /// Zero is rejected. The limit applies after codec encoding
-    /// and transformation, before queueing. The write buffer must fit this limit
-    /// plus its configured write threshold and [`OUTGOING_FRAME_OVERHEAD`](crate::core::transport::OUTGOING_FRAME_OVERHEAD) bytes.
+    /// Zero is rejected, and [`validate_transport_config`] requires the WebSocket write buffer to fit it.
     /// Messages are not fragmented; the peer must accept a frame of this size.
     /// Large messages can leave a large retained write buffer on the connection.
     pub fn max_outgoing_message_size(mut self, max_outgoing_message_size: usize) -> Self {
@@ -188,7 +187,6 @@ impl WsIoClientBuilder {
         self
     }
 
-    /// Sets the maximum duration for the session-close handler.
     pub fn on_session_close_handler_timeout(mut self, duration: Duration) -> Self {
         self.config.on_session_close_handler_timeout = duration;
         self
@@ -206,27 +204,22 @@ impl WsIoClientBuilder {
         self
     }
 
-    /// Sets the packet codec for ws.io protocol packets.
-    ///
-    /// The codec must match the server namespace codec.
+    /// Must match the server namespace codec.
     pub fn packet_codec(mut self, packet_codec: WsIoPacketCodec) -> Self {
         self.config.packet_codec = packet_codec;
         self
     }
 
-    /// Sets the packet transformer for all client protocol packets.
+    /// Must match the server namespace transformer.
     pub fn packet_transformer(mut self, packet_transformer: WsIoPacketTransformer) -> Self {
         self.config.packet_transformer = packet_transformer;
         self
     }
 
-    /// Sets the interval between client heartbeat frames.
+    /// Sets the interval of the one-byte Binary heartbeat frame sent from session start.
     ///
-    /// After session initialization starts, the client periodically sends a
-    /// one-byte binary WebSocket frame. The server treats these frames as
-    /// heartbeats: they are skipped before packet decoding but keep the server's
-    /// connection idle timeout (90 seconds by default) from expiring, so keep
-    /// this interval well below it.
+    /// The heartbeat keeps the server's connection idle timeout from expiring, so keep this
+    /// interval well below it.
     pub fn ping_interval(mut self, duration: Duration) -> Self {
         self.config.ping_interval = duration;
         self
@@ -241,10 +234,7 @@ impl WsIoClientBuilder {
         self
     }
 
-    /// Sets the delay before reconnecting.
-    ///
-    /// The delay applies after a connection attempt or session ends while the
-    /// client runtime is still running.
+    /// Sets the delay after a connection attempt or session ends while the runtime is still running.
     pub fn reconnect_delay(mut self, delay: Duration) -> Self {
         self.config.reconnect_delay = delay;
         self
@@ -290,16 +280,11 @@ impl WsIoClientBuilder {
         Ok(self)
     }
 
-    /// Replaces the full Tungstenite WebSocket configuration.
-    ///
-    /// The configuration controls transport limits and buffer sizes independently
-    /// of [`Self::channel_capacity`].
     pub fn websocket_config(mut self, websocket_config: WebSocketConfig) -> Self {
         self.config.websocket_config = websocket_config;
         self
     }
 
-    /// Mutates the current Tungstenite WebSocket configuration in place.
     pub fn websocket_config_mut<F: FnOnce(&mut WebSocketConfig)>(mut self, f: F) -> Self {
         f(&mut self.config.websocket_config);
         self

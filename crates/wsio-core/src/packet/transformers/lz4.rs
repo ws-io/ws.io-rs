@@ -16,8 +16,8 @@ pub struct WsIoPacketLz4TransformerConfig {
     /// The minimum work size for running compression or decompression on Tokio's
     /// blocking pool instead of inline.
     ///
-    /// Encoding measures the input size; decoding the larger of the compressed
-    /// payload (excluding the frame header) and original sizes. Work always runs inline without an active Tokio runtime.
+    /// Encoding measures the input size; decoding the larger of the compressed payload (excluding
+    /// the frame header) and original sizes. Work always runs inline without an active Tokio runtime.
     pub blocking_threshold: usize,
 
     /// The minimum packet size for attempting compression.

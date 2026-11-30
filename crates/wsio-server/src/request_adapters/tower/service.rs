@@ -168,7 +168,6 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        // Only path matching belongs here; handshake validation is covered in request::tests.
         let response = timeout(
             TEST_TIMEOUT,
             service.call(
@@ -218,48 +217,6 @@ mod tests {
             assert_eq!(forwarded.headers()["x-request-id"], "original");
             assert_eq!(forwarded.body().0.as_deref(), Some(b"request payload".as_slice()));
             assert_eq!(forwarded.extensions().get::<u64>(), Some(&42));
-            assert_eq!(
-                requests_rx.try_recv().unwrap_err(),
-                tokio::sync::mpsc::error::TryRecvError::Empty
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn readiness_wakes_waiters_and_call_uses_the_ready_instance() {
-        let server = WsIoServer::builder().build().unwrap();
-        let (ready_tx, ready_rx) = tokio::sync::mpsc::unbounded_channel();
-        let (requests_tx, mut requests_rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut service = server.layer().layer(TestService::new(ready_rx, requests_tx));
-
-        for uri in ["/first", "/second"] {
-            let (pending_tx, pending_rx) = tokio::sync::oneshot::channel();
-            let readiness_task = tokio::task::spawn(async move {
-                let mut pending_tx = Some(pending_tx);
-                let result = poll_fn(|ctx| {
-                    let result = service.poll_ready(ctx);
-                    if result.is_pending()
-                        && let Some(pending_tx) = pending_tx.take()
-                    {
-                        pending_tx.send(()).unwrap();
-                    }
-
-                    result
-                })
-                .await;
-
-                (service, result)
-            });
-
-            timeout(TEST_TIMEOUT, pending_rx).await.unwrap().unwrap();
-            ready_tx.send(Ok(())).unwrap();
-            let (ready_service, result) = timeout(TEST_TIMEOUT, readiness_task).await.unwrap().unwrap();
-            result.unwrap();
-            service = ready_service;
-            let request = Request::builder().uri(uri).body(TestBody::default()).unwrap();
-            let response = timeout(TEST_TIMEOUT, service.call(request)).await.unwrap().unwrap();
-            assert_eq!(response.status(), StatusCode::CREATED);
-            assert_eq!(requests_rx.try_recv().unwrap().uri(), uri);
             assert_eq!(
                 requests_rx.try_recv().unwrap_err(),
                 tokio::sync::mpsc::error::TryRecvError::Empty

@@ -183,10 +183,12 @@ pub type PendingEvent = (WsIoPacket, OwnedSemaphorePermit);
 /// Per-connection byte budget for received events waiting in the dispatch queue.
 ///
 /// Each event is charged the length of the codec input (the transformer output), held until its
-/// dispatch finishes or it is dropped. This bounds the backlog, not exact memory: the decoded key
-/// and any data a custom codec expands are allocated outside the charge. An event larger than the budget is charged the
-/// whole budget, so it waits for all others and blocks later ones while queued. The read loop awaits
-/// [`Self::acquire`], so an exhausted budget stops reading the socket.
+/// dispatch finishes or it is dropped; zero-copy decoding keeps that buffer alive as long as the
+/// payload slice, so the payload length alone would undercount it. This bounds the backlog, not
+/// exact memory: the decoded key and any data a custom codec expands are allocated outside the
+/// charge. An event larger than the budget is charged the whole budget, so it waits for all others
+/// and blocks later ones while queued. The read loop awaits [`Self::acquire`], so an exhausted
+/// budget stops reading the socket.
 #[derive(Debug)]
 pub struct PendingEventBudget {
     max_bytes: u32,
@@ -204,9 +206,6 @@ impl PendingEventBudget {
     }
 
     /// Waits until the budget can hold `size` bytes.
-    ///
-    /// Pass the codec input length: zero-copy decoding keeps that buffer alive for as long as the
-    /// payload slice, so the payload length alone would undercount it.
     #[expect(clippy::missing_panics_doc, reason = "the semaphore is never closed")]
     pub async fn acquire(&self, size: usize) -> OwnedSemaphorePermit {
         let permits = u32::try_from(size).unwrap_or(u32::MAX).min(self.max_bytes);

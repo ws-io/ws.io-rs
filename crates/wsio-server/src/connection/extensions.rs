@@ -51,3 +51,39 @@ impl ConnectionExtensions {
         value.and_then(|value| value.downcast().ok())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+
+    /// Records whether the extensions lock was free when this value was dropped.
+    struct LockProbe {
+        extensions: Arc<ConnectionExtensions>,
+        unlocked_on_drop: Arc<Mutex<Vec<bool>>>,
+    }
+
+    impl Drop for LockProbe {
+        fn drop(&mut self) {
+            let unlocked = self.extensions.inner.try_write().is_some();
+            self.unlocked_on_drop.lock().unwrap().push(unlocked);
+        }
+    }
+
+    #[test]
+    fn displaced_values_drop_after_the_lock_is_released() {
+        let extensions = Arc::new(ConnectionExtensions::new());
+        let unlocked_on_drop = Arc::new(Mutex::new(Vec::new()));
+        let probe = || LockProbe {
+            extensions: Arc::clone(&extensions),
+            unlocked_on_drop: Arc::clone(&unlocked_on_drop),
+        };
+
+        extensions.insert(probe());
+        extensions.insert(probe());
+        extensions.clear::<LockProbe>();
+        assert!(!extensions.contains::<LockProbe>());
+        assert_eq!(*unlocked_on_drop.lock().unwrap(), [true, true]);
+    }
+}
