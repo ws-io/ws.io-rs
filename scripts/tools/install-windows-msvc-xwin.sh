@@ -52,7 +52,7 @@ main() {
         "clang-${version}" "lld-${version}" "llvm-${version}" "llvm-${version}-tools" ninja-build
 
     log_info 'Installing Rust Windows MSVC target and llvm-tools component...'
-    rustup target add x86_64-pc-windows-msvc
+    rustup target add "${WINDOWS_MSVC_TARGET}"
     rustup component add llvm-tools
 
     log_info 'Installing cargo-xwin...'
