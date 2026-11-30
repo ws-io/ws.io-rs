@@ -116,6 +116,10 @@ missing_crate_level_docs = "allow"
 # Prefer defining profiles at the workspace root.
 # Profiles in dependency crates are ignored by Cargo.
 
+[profile.bench]
+debug = "line-tables-only"
+strip = "none"
+
 # [profile.dev]
 # opt-level = 0
 # debug = true
@@ -149,10 +153,6 @@ strip = "symbols"
 
 # [profile.test]
 # opt-level = 0
-# debug = true
-
-# [profile.bench]
-# inherits = "release"
 # debug = true
 
 # =============================================================================
