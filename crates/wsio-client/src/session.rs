@@ -1,6 +1,12 @@
 use std::{
     panic::AssertUnwindSafe,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{
+            AtomicBool,
+            Ordering,
+        },
+    },
 };
 
 use bytes::Bytes;
@@ -71,6 +77,7 @@ pub struct WsIoClientSession {
     message_tx: tokio::sync::mpsc::Sender<Message>,
     pending_event_budget: PendingEventBudget,
     ping_task: TaskSlot,
+    reached_ready: AtomicBool,
     ready_timeout_task: TaskSlot,
     runtime: Arc<WsIoClientRuntime>,
     state: AtomicEnumCell<SessionState>,
@@ -106,6 +113,7 @@ impl WsIoClientSession {
                 message_tx,
                 pending_event_budget,
                 ping_task: Mutex::new(None),
+                reached_ready: AtomicBool::new(false),
                 ready_timeout_task: Mutex::new(None),
                 runtime,
                 state: AtomicEnumCell::new(SessionState::AwaitingInit),
@@ -210,6 +218,7 @@ impl WsIoClientSession {
 
         #[cfg(feature = "tracing")]
         tracing::debug!("client session is ready");
+        self.reached_ready.store(true, Ordering::Relaxed);
 
         abort_task(&self.ready_timeout_task);
 
@@ -435,6 +444,11 @@ impl WsIoClientSession {
 
     pub fn client(&self) -> WsIoClient {
         WsIoClient(Arc::clone(&self.runtime))
+    }
+
+    /// Whether this session ever became ready; its state does not keep that after closing.
+    pub(super) fn reached_ready(&self) -> bool {
+        self.reached_ready.load(Ordering::Relaxed)
     }
 
     pub fn is_ready(&self) -> bool {

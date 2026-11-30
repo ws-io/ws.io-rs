@@ -59,6 +59,7 @@ pub(crate) struct WsIoClientConfig {
     pub(crate) packet_transformer: WsIoPacketTransformer,
     pub(crate) ping_interval: Duration,
     pub(crate) ready_packet_timeout: Duration,
+    pub(crate) max_reconnect_delay: Option<Duration>,
     pub(crate) reconnect_delay: Duration,
     #[debug("{:?}", request_modifier.as_ref().map(|_| "<modifier>"))]
     pub(crate) request_modifier: Option<RequestModifier>,

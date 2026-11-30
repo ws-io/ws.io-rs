@@ -1,9 +1,16 @@
-use std::sync::{
-    Arc,
-    atomic::{
-        AtomicBool,
-        Ordering,
+use std::{
+    hash::{
+        BuildHasher,
+        RandomState,
     },
+    sync::{
+        Arc,
+        atomic::{
+            AtomicBool,
+            Ordering,
+        },
+    },
+    time::Duration,
 };
 
 use anyhow::Result;
@@ -147,28 +154,42 @@ impl WsIoClientRuntime {
         // Publish the queue before starting connections and their ready callbacks.
         let runtime = Arc::clone(self);
         lifecycle_tasks.connection_loop = Some(tokio::task::spawn(async move {
+            // Owned by this connect() so a later connect() starts without backoff.
+            let mut failures = 0_u32;
             while runtime.running.load(Ordering::SeqCst) {
-                if let Err(_err) = runtime.run_connection().await {
-                    #[cfg(feature = "tracing")]
-                    tracing::debug!(
-                        error = &_err as &(dyn std::error::Error + 'static),
-                        "client connection attempt failed"
-                    );
+                match runtime.run_connection().await {
+                    Ok(true) => failures = 0,
+                    Ok(false) => failures = failures.saturating_add(1),
+                    Err(_err) => {
+                        #[cfg(feature = "tracing")]
+                        tracing::debug!(
+                            error = &_err as &(dyn std::error::Error + 'static),
+                            "client connection attempt failed"
+                        );
+
+                        failures = failures.saturating_add(1);
+                    },
                 }
 
                 if runtime.running.load(Ordering::SeqCst) {
                     let cancel_token = runtime.cancel_token();
+                    let delay = reconnect_delay(
+                        runtime.config.reconnect_delay,
+                        runtime.config.max_reconnect_delay,
+                        failures,
+                    );
+
                     #[cfg(feature = "tracing")]
                     tracing::trace!(
-                        reconnect_delay_ms =
-                            u64::try_from(runtime.config.reconnect_delay.as_millis()).unwrap_or(u64::MAX),
+                        reconnect_delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+                        failures,
                         "waiting before reconnect"
                     );
 
                     select! {
                         biased;
                         () = cancel_token.cancelled() => {},
-                        () = sleep(runtime.config.reconnect_delay) => {},
+                        () = sleep(delay) => {},
                     }
                 }
             }
@@ -205,7 +226,8 @@ impl WsIoClientRuntime {
         tracing::info!("client runtime stopped");
     }
 
-    async fn run_connection(self: &Arc<Self>) -> WsIoResult<()> {
+    /// Returns whether the session became ready.
+    async fn run_connection(self: &Arc<Self>) -> WsIoResult<bool> {
         #[cfg(feature = "tracing")]
         tracing::debug!(
             scheme = self.connect_url.scheme(),
@@ -226,7 +248,7 @@ impl WsIoClientRuntime {
             tracing::trace!("applying WebSocket request modifier");
             request = select! {
                 biased;
-                () = cancel_token.cancelled() => return Ok(()),
+                () = cancel_token.cancelled() => return Ok(false),
                 result = modifier(request) => result.map_err(|source| WsIoError::Handler {
                     handler: "request modifier",
                     source: source.into(),
@@ -258,7 +280,7 @@ impl WsIoClientRuntime {
 
         let (ws_stream, _) = select! {
             biased;
-            () = cancel_token.cancelled() => return Ok(()),
+            () = cancel_token.cancelled() => return Ok(false),
             result = connection_attempt => result?,
         };
 
@@ -344,7 +366,7 @@ impl WsIoClientRuntime {
 
         #[cfg(feature = "tracing")]
         tracing::debug!("client connection stopped");
-        Ok(())
+        Ok(session.reached_ready())
     }
 
     pub(crate) async fn connect(self: &Arc<Self>) {
@@ -432,6 +454,25 @@ impl WsIoClientRuntime {
     }
 }
 
+/// Picks the delay after `failures` consecutive attempts that ended without a ready session (0 after a
+/// session that became ready); see [`WsIoClientBuilder::max_reconnect_delay`](crate::builder::WsIoClientBuilder::max_reconnect_delay).
+fn reconnect_delay(base: Duration, max: Option<Duration>, failures: u32) -> Duration {
+    let Some(max) = max.filter(|max| *max > base) else {
+        return base;
+    };
+
+    let multiplier = 1_u32.checked_shl(failures.saturating_sub(1)).unwrap_or(u32::MAX);
+    let upper = base.saturating_mul(multiplier).min(max);
+    let spread = u64::try_from(upper.saturating_sub(base).as_nanos()).unwrap_or(u64::MAX);
+    if spread == 0 {
+        return base;
+    }
+
+    // Only spreads retries out; `RandomState` keys are random per process and per instance.
+    let random = RandomState::new().hash_one(failures);
+    base + Duration::from_nanos(random % spread.saturating_add(1))
+}
+
 #[cfg(test)]
 mod tests {
     use std::{
@@ -462,6 +503,27 @@ mod tests {
     /// Reports a receiver that closes when the pending Event encoding future is dropped.
     struct StalledEventTransformer {
         started_tx: tokio::sync::mpsc::UnboundedSender<tokio::sync::mpsc::UnboundedReceiver<()>>,
+    }
+
+    #[test]
+    fn reconnect_delay_backs_off_within_bounds() {
+        let base = Duration::from_millis(125);
+        for (max, failures, lower, upper) in [
+            (None, 9, base, base),
+            (Some(base), 9, base, base),
+            (Some(Duration::from_millis(100)), 9, base, base),
+            (Some(Duration::from_secs(5)), 0, base, base),
+            (Some(Duration::from_secs(5)), 1, base, base),
+            (Some(Duration::from_secs(5)), 2, base, base * 2),
+            (Some(Duration::from_secs(5)), 4, base, base * 8),
+            (Some(Duration::from_secs(5)), 40, base, Duration::from_secs(5)),
+            (Some(Duration::MAX), u32::MAX, base, Duration::MAX),
+        ] {
+            for _ in 0..32 {
+                let delay = reconnect_delay(base, max, failures);
+                assert!((lower..=upper).contains(&delay), "{max:?} {failures}: {delay:?}");
+            }
+        }
     }
 
     #[async_trait]

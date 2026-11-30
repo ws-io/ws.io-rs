@@ -89,6 +89,7 @@ impl WsIoClientBuilder {
                 packet_transformer: WsIoPacketTransformer::default(),
                 ping_interval: Duration::from_secs(25),
                 ready_packet_timeout: Duration::from_secs(5),
+                max_reconnect_delay: None,
                 reconnect_delay: Duration::from_secs(1),
                 request_modifier: None,
                 websocket_config: default_websocket_config(),
@@ -148,7 +149,7 @@ impl WsIoClientBuilder {
     ///
     /// This starts after the WebSocket connection is established. If the packet
     /// is not received in time, the session closes and the runtime may reconnect
-    /// according to [`Self::reconnect_delay`].
+    /// after [`Self::reconnect_delay`] (see [`Self::max_reconnect_delay`]).
     pub fn init_packet_timeout(mut self, duration: Duration) -> Self {
         self.config.init_packet_timeout = duration;
         self
@@ -250,11 +251,23 @@ impl WsIoClientBuilder {
         self
     }
 
+    /// Enables reconnect backoff up to `delay`.
+    ///
+    /// After `n` consecutive attempts that end without a ready session, the delay is picked at random
+    /// between [`Self::reconnect_delay`] and `reconnect_delay × 2^(n-1)`, capped at `delay`, so the
+    /// first reconnect still waits only `reconnect_delay` and peers retrying together spread out.
+    /// A session that becomes ready resets the count. Unset, or not above `reconnect_delay`, every
+    /// reconnect waits exactly `reconnect_delay`.
+    pub fn max_reconnect_delay(mut self, delay: Duration) -> Self {
+        self.config.max_reconnect_delay = Some(delay);
+        self
+    }
+
     /// Registers an async modifier for the WebSocket HTTP request.
     ///
     /// The modifier runs once per connection attempt, before the
     /// [`Self::connect_timeout`] starts. An error ends the attempt and the runtime
-    /// retries after [`Self::reconnect_delay`]. Disconnecting drops an in-flight
+    /// retries after [`Self::reconnect_delay`] (see [`Self::max_reconnect_delay`]). Disconnecting drops an in-flight
     /// modifier future without undoing completed side effects.
     pub fn request_modifier<M, Fut>(mut self, modifier: M) -> Self
     where
