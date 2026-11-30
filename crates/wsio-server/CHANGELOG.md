@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.0.1 - 2026-11-30T15:52:05Z
+
+[compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-server-v1.0.0...wsio-server-v1.0.1)
+
+### 🔥 Performance
+
+- *(server)* avoid allocating canonical namespace lookup paths ([0adf025](https://github.com/ws-io/ws.io-rs/commit/0adf025fc54cc625b7366b5871413606b0df0492))
+
+### 🩹 Fixes
+
+- *(server)* synchronize init watchdogs and close broadcasts outside the lock ([7aad9cf](https://github.com/ws-io/ws.io-rs/commit/7aad9cf0261018b9442d74ddc27db40230a3af53))
+
 ## 1.0.0 - 2026-11-30T13:33:09Z
 
 [compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-server-v0.17.0...wsio-server-v1.0.0)

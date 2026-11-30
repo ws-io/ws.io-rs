@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.0.1 - 2026-11-30T15:52:05Z
+
+[compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-client-v1.0.0...wsio-client-v1.0.1)
+
+### 💅 Refactors
+
+- *(client)* consolidate configuration setters ([6a5d3ab](https://github.com/ws-io/ws.io-rs/commit/6a5d3ab98f20191ef810a9d89f31089ce06edd40))
+
+### 🩹 Fixes
+
+- *(client)* keep queued events for reconnect when a session closes ([d1d83e0](https://github.com/ws-io/ws.io-rs/commit/d1d83e0849da10eb8e96f0244f84d1ad7062d410))
+
 ## 1.0.0 - 2026-11-30T13:33:09Z
 
 [compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-client-v0.12.0...wsio-client-v1.0.0)

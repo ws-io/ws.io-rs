@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.1 - 2026-11-30T15:52:05Z
+
+[compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-core-v1.0.0...wsio-core-v1.0.1)
+
+### 🔥 Performance
+
+- *(core)* reduce allocations when decoding compression frames ([5dd6ae5](https://github.com/ws-io/ws.io-rs/commit/5dd6ae5ae6313e03ab3293d54a229c211425fa81))
+
 ## 1.0.0 - 2026-11-30T13:33:09Z
 
 [compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-core-v0.17.0...wsio-core-v1.0.0)
