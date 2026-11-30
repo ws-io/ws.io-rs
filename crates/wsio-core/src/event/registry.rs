@@ -23,7 +23,6 @@ use std::{
     },
 };
 
-use anyhow::Result;
 use bytes::Bytes;
 use foldhash::HashMap;
 use futures_util::FutureExt;
@@ -38,13 +37,13 @@ use crate::{
 
 type DataDecoder = fn(&[u8], &WsIoPacketCodec) -> WsIoResult<Arc<dyn Any + Send + Sync>>;
 type Handler<C> = Arc<
-    dyn Fn(Arc<C>, Arc<dyn Any + Send + Sync>) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'static>>
+    dyn Fn(Arc<C>, Arc<dyn Any + Send + Sync>) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + 'static>>
         + Send
         + Sync
         + 'static,
 >;
 
-type HandlerResult = Result<Result<()>, Box<dyn Any + Send>>;
+type HandlerResult = anyhow::Result<anyhow::Result<()>, Box<dyn Any + Send>>;
 
 static EMPTY_EVENT_DATA_ANY_ARC: LazyLock<Arc<dyn Any + Send + Sync>> = LazyLock::new(|| Arc::new(()));
 
@@ -147,6 +146,7 @@ impl<C: Send + Sync + 'static> WsIoEventRegistry<C> {
                         error = &err as &(dyn std::error::Error + 'static),
                         "failed to decode event packet data"
                     );
+
                     return Err(err);
                 },
             },
@@ -261,7 +261,7 @@ impl<C: Send + Sync + 'static> WsIoEventRegistry<C> {
     pub fn on<H, Fut, D>(&self, event: impl AsRef<str>, handler: H) -> u32
     where
         H: Fn(Arc<C>, Arc<D>) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<()>> + Send + 'static,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
         D: DeserializeOwned + Send + Sync + 'static,
     {
         let event = event.as_ref();

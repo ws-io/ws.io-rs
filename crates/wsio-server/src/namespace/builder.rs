@@ -3,7 +3,6 @@ use std::{
     time::Duration,
 };
 
-use anyhow::Result;
 use serde::{
     Serialize,
     de::DeserializeOwned,
@@ -151,7 +150,7 @@ impl WsIoServerNamespaceBuilder {
     pub fn on_connect<H, Fut>(mut self, handler: H) -> Self
     where
         H: Fn(Arc<WsIoServerConnection>) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<()>> + Send + 'static,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
         self.config.on_connect_handler = Some(Box::new(move |connection| Box::pin(handler(connection))));
         self
@@ -170,7 +169,7 @@ impl WsIoServerNamespaceBuilder {
     pub fn on_ready<H, Fut>(mut self, handler: H) -> Self
     where
         H: Fn(Arc<WsIoServerConnection>) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<()>> + Send + 'static,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
         self.config.on_ready_handler = Some(Arc::new(move |connection| Box::pin(handler(connection))));
         self
@@ -223,7 +222,7 @@ impl WsIoServerNamespaceBuilder {
     pub fn with_middleware<H, Fut>(mut self, handler: H) -> Self
     where
         H: Fn(Arc<WsIoServerConnection>) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<()>> + Send + 'static,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
         self.config.middleware = Some(Box::new(move |connection| Box::pin(handler(connection))));
         self
@@ -237,7 +236,7 @@ impl WsIoServerNamespaceBuilder {
     pub fn with_init_request<H, Fut, D>(mut self, handler: H) -> Self
     where
         H: Fn(Arc<WsIoServerConnection>) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Option<D>>> + Send + 'static,
+        Fut: Future<Output = anyhow::Result<Option<D>>> + Send + 'static,
         D: Serialize + Send + 'static,
     {
         let handler = Arc::new(handler);
@@ -266,7 +265,7 @@ impl WsIoServerNamespaceBuilder {
     pub fn with_init_response<H, Fut, D>(mut self, handler: H) -> Self
     where
         H: Fn(Arc<WsIoServerConnection>, Option<D>) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<()>> + Send + 'static,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
         D: DeserializeOwned + Send + 'static,
     {
         let handler = Arc::new(handler);

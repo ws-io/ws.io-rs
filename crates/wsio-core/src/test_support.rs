@@ -5,7 +5,6 @@ use std::{
 };
 
 use anyhow::{
-    Result,
     bail,
     ensure,
 };
@@ -26,7 +25,7 @@ struct TaggedTransformer {
 
 #[async_trait]
 impl WsIoPacketCustomTransformer for TaggedTransformer {
-    async fn decode(&self, bytes: &[u8]) -> Result<Bytes> {
+    async fn decode(&self, bytes: &[u8]) -> anyhow::Result<Bytes> {
         let Some((0xa5, payload)) = bytes.split_first() else {
             bail!("invalid custom tag")
         };
@@ -34,7 +33,7 @@ impl WsIoPacketCustomTransformer for TaggedTransformer {
         Ok(Bytes::copy_from_slice(payload))
     }
 
-    async fn encode(&self, bytes: &[u8]) -> Result<Bytes> {
+    async fn encode(&self, bytes: &[u8]) -> anyhow::Result<Bytes> {
         ensure!(bytes.len() <= self.max_input, "custom input too large");
         let mut output = vec![0xa5];
         output.extend_from_slice(bytes);
@@ -46,7 +45,7 @@ impl WsIoPacketCustomTransformer for TaggedTransformer {
 pub(crate) async fn park_until_dropped(
     started: tokio::sync::mpsc::UnboundedSender<()>,
     _alive: tokio::sync::mpsc::UnboundedSender<()>,
-) -> Result<()> {
+) -> anyhow::Result<()> {
     started.send(()).unwrap();
     pending().await
 }

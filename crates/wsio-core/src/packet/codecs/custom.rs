@@ -1,4 +1,3 @@
-use anyhow::Result;
 use bytes::Bytes;
 use erased_serde::{
     Deserializer,
@@ -17,7 +16,7 @@ pub trait WsIoPacketCustomCodec: Send + Sync + 'static {
     /// # Errors
     ///
     /// Returns an implementation-defined error for invalid or unsupported `bytes`.
-    fn decode(&self, bytes: &[u8]) -> Result<WsIoPacket>;
+    fn decode(&self, bytes: &[u8]) -> anyhow::Result<WsIoPacket>;
 
     /// Creates a type-erased deserializer for one packet payload.
     ///
@@ -25,19 +24,19 @@ pub trait WsIoPacketCustomCodec: Send + Sync + 'static {
     ///
     /// Returns an implementation-defined error if no deserializer can be created
     /// for `bytes`; later errors surface when the deserializer is used.
-    fn decode_data<'de>(&self, bytes: &'de [u8]) -> Result<Box<dyn Deserializer<'de> + 'de>>;
+    fn decode_data<'de>(&self, bytes: &'de [u8]) -> anyhow::Result<Box<dyn Deserializer<'de> + 'de>>;
 
     /// Encodes one complete ws.io packet.
     ///
     /// # Errors
     ///
     /// Returns an implementation-defined error if `packet` cannot be serialized.
-    fn encode(&self, packet: &WsIoPacket) -> Result<Bytes>;
+    fn encode(&self, packet: &WsIoPacket) -> anyhow::Result<Bytes>;
 
     /// Encodes one type-erased packet payload.
     ///
     /// # Errors
     ///
     /// Returns an implementation-defined error if `data` cannot be serialized.
-    fn encode_data(&self, data: &dyn Serialize) -> Result<Bytes>;
+    fn encode_data(&self, data: &dyn Serialize) -> anyhow::Result<Bytes>;
 }

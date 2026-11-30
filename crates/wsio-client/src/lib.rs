@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use anyhow::Result;
 use serde::{
     Serialize,
     de::DeserializeOwned,
@@ -102,14 +101,14 @@ impl WsIoClient {
     pub fn on<H, Fut, D>(&self, event: impl AsRef<str>, handler: H) -> u32
     where
         H: Fn(Arc<WsIoClientSession>, Arc<D>) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<()>> + Send + 'static,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
         D: DeserializeOwned + Send + Sync + 'static,
     {
         self.0.on(event.as_ref(), handler)
     }
 
     #[inline]
-    pub fn spawn_task<F: Future<Output = Result<()>> + Send + 'static>(&self, future: F) {
+    pub fn spawn_task<F: Future<Output = anyhow::Result<()>> + Send + 'static>(&self, future: F) {
         self.0.spawn_task(future);
     }
 }

@@ -232,6 +232,7 @@ impl WsIoServerNamespace {
                     error = &_err as &(dyn std::error::Error + 'static),
                     "server connection initialization failed"
                 );
+
                 connection.close();
             } else {
                 #[cfg(feature = "tracing")]
@@ -492,10 +493,7 @@ mod tests {
         time::Duration,
     };
 
-    use anyhow::{
-        Result,
-        bail,
-    };
+    use anyhow::bail;
     use async_trait::async_trait;
     use bytes::Bytes;
     use http::{
@@ -507,7 +505,6 @@ mod tests {
         server::conn::http1,
         service::service_fn,
     };
-    use tokio::sync::mpsc;
     use tokio_tungstenite::client_async;
 
     use super::*;
@@ -530,21 +527,21 @@ mod tests {
 
     /// Reports a receiver that closes when the pending Init encoding future is dropped.
     struct StalledInitTransformer {
-        started_tx: mpsc::UnboundedSender<mpsc::UnboundedReceiver<()>>,
+        started_tx: tokio::sync::mpsc::UnboundedSender<tokio::sync::mpsc::UnboundedReceiver<()>>,
     }
 
     #[async_trait]
     impl WsIoPacketCustomTransformer for StalledInitTransformer {
-        async fn decode(&self, bytes: &[u8]) -> Result<Bytes> {
+        async fn decode(&self, bytes: &[u8]) -> anyhow::Result<Bytes> {
             Ok(Bytes::copy_from_slice(bytes))
         }
 
-        async fn encode(&self, bytes: &[u8]) -> Result<Bytes> {
+        async fn encode(&self, bytes: &[u8]) -> anyhow::Result<Bytes> {
             if matches!(
                 WsIoPacketCodec::Msgpack.decode(&Bytes::copy_from_slice(bytes))?.r#type,
                 WsIoPacketType::Init
             ) {
-                let (alive_tx, alive_rx) = mpsc::unbounded_channel::<()>();
+                let (alive_tx, alive_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
                 self.started_tx.send(alive_rx).unwrap();
                 let _alive = alive_tx;
                 pending::<()>().await;
@@ -637,8 +634,8 @@ mod tests {
 
     #[tokio::test]
     async fn init_response_failure_drops_pending_init_and_allows_shutdown() {
-        let (started_tx, mut started_rx) = mpsc::unbounded_channel();
-        let (init_response_tx, mut init_response_rx) = mpsc::unbounded_channel();
+        let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (init_response_tx, mut init_response_rx) = tokio::sync::mpsc::unbounded_channel();
         let server = WsIoServer::builder()
             .disconnect_timeout(Duration::ZERO)
             .build()
@@ -684,7 +681,10 @@ mod tests {
 
         assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
         let mut init_alive_rx = timeout(TEST_TIMEOUT, started_rx.recv()).await.unwrap().unwrap();
-        assert_eq!(init_alive_rx.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+        assert_eq!(
+            init_alive_rx.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        );
 
         assert_eq!(namespace.connection_count(), 0);
 

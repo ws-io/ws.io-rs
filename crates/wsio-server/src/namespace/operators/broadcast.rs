@@ -6,13 +6,7 @@ use futures_util::{
 };
 use roaring::RoaringTreemap;
 use serde::Serialize;
-use tokio::{
-    sync::mpsc::error::TrySendError,
-    time::{
-        Instant,
-        timeout,
-    },
-};
+use tokio::time::timeout;
 
 use super::super::WsIoServerNamespace;
 use crate::{
@@ -131,7 +125,7 @@ impl WsIoServerNamespaceBroadcastOperator {
         }
 
         let config = &self.namespace.config;
-        let deadline = Instant::now().checked_add(config.disconnect_timeout);
+        let deadline = tokio::time::Instant::now().checked_add(config.disconnect_timeout);
         let Some(Ok(message)) = until_deadline(
             deadline,
             self.namespace.encode_packet_to_message(&WsIoPacket::new_disconnect()),
@@ -184,7 +178,9 @@ impl WsIoServerNamespaceBroadcastOperator {
 
         let mut full_targets = Vec::new();
         self.for_each_target(|connection| {
-            if let Err(TrySendError::Full(message)) = connection.try_emit_event_message(message.clone()) {
+            if let Err(tokio::sync::mpsc::error::TrySendError::Full(message)) =
+                connection.try_emit_event_message(message.clone())
+            {
                 full_targets.push((Arc::clone(connection), message));
             }
         });
@@ -367,6 +363,7 @@ mod tests {
             decode_key(messages.try_recv().unwrap()).await.as_deref(),
             Some("second")
         );
+
         assert!(messages.try_recv().is_err());
         connection.cleanup().await;
     }

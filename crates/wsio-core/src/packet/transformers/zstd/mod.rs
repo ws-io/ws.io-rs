@@ -67,6 +67,7 @@ mod tests {
             ] {
                 let compressed =
                     compress(&input, WsIoPacketZstdTransformerConfig::default().compression_level).unwrap();
+
                 let use_compressed = input.len() >= 128 && compressed.len() < input.len();
                 let mut expected = vec![if use_compressed { 0x23 } else { 0x22 }];
                 expected.extend_from_slice(&u32::try_from(input.len()).unwrap().to_be_bytes());

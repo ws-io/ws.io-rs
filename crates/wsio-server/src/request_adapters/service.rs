@@ -13,7 +13,6 @@ use std::{
     },
 };
 
-use anyhow::Result;
 use bytes::Bytes;
 use futures_util::future::Either;
 use http::{
@@ -45,7 +44,10 @@ impl Body for EmptyBody {
         true
     }
 
-    fn poll_frame(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+    ) -> Poll<Option<anyhow::Result<Frame<Bytes>, Self::Error>>> {
         Poll::Ready(None)
     }
 
@@ -60,7 +62,7 @@ pub struct NotFoundService;
 
 impl<ReqBody> HyperService<Request<ReqBody>> for NotFoundService {
     type Error = Infallible;
-    type Future = Ready<Result<Self::Response, Self::Error>>;
+    type Future = Ready<anyhow::Result<Self::Response, Self::Error>>;
     type Response = Response<EmptyBody>;
 
     #[inline]
@@ -104,7 +106,7 @@ impl<ReqBody, ResBody, E> WsIoUpgradeFuture<ReqBody, ResBody, E> {
 }
 
 impl<ReqBody, ResBody: Default, E> Future for WsIoUpgradeFuture<ReqBody, ResBody, E> {
-    type Output = Result<Response<ResBody>, E>;
+    type Output = anyhow::Result<Response<ResBody>, E>;
 
     #[expect(clippy::expect_used, reason = "futures must not be polled after completion")]
     fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Self::Output> {
@@ -180,7 +182,7 @@ mod tests {
 
     impl HyperService<Request<TestBody>> for InnerService {
         type Error = &'static str;
-        type Future = Ready<Result<Self::Response, Self::Error>>;
+        type Future = Ready<anyhow::Result<Self::Response, Self::Error>>;
         type Response = Response<TestBody>;
 
         fn call(&self, request: Request<TestBody>) -> Self::Future {

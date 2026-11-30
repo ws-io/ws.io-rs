@@ -10,7 +10,7 @@ use std::{
 };
 
 pub type WsIoBoxError = Box<dyn Error + Send + Sync + 'static>;
-pub type WsIoResult<T> = Result<T, WsIoError>;
+pub type WsIoResult<T> = anyhow::Result<T, WsIoError>;
 
 /// Errors produced by ws.io; each variant is a case callers handle differently.
 ///

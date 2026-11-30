@@ -4,7 +4,6 @@ use std::{
     time::Duration,
 };
 
-use anyhow::Result;
 use bytes::Bytes;
 use derive_more::Debug;
 use tokio_tungstenite::tungstenite::{
@@ -35,8 +34,9 @@ type InitHandler = Box<
         + 'static,
 >;
 
-type RequestModifier =
-    Box<dyn Fn(Request<()>) -> Pin<Box<dyn Future<Output = Result<Request<()>>> + Send>> + Send + Sync + 'static>;
+type RequestModifier = Box<
+    dyn Fn(Request<()>) -> Pin<Box<dyn Future<Output = anyhow::Result<Request<()>>> + Send>> + Send + Sync + 'static,
+>;
 
 #[derive(Debug)]
 pub(crate) struct WsIoClientConfig {

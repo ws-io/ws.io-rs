@@ -8,13 +8,13 @@ use serde_repr::{
     Serialize_repr,
 };
 
+pub mod codecs;
+pub mod transformers;
+
 use crate::error::{
     WsIoError,
     WsIoResult,
 };
-
-pub mod codecs;
-pub mod transformers;
 
 #[repr(u8)]
 #[derive(Debug, Clone, Serialize_repr, Deserialize_repr)]

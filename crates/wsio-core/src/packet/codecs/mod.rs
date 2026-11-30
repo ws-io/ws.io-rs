@@ -118,10 +118,7 @@ impl WsIoPacketCodec {
 
 #[cfg(test)]
 mod tests {
-    use anyhow::{
-        Result,
-        ensure,
-    };
+    use anyhow::ensure;
     use erased_serde::{
         Deserializer as ErasedDeserializer,
         Serialize as ErasedSerialize,
@@ -209,6 +206,7 @@ mod tests {
             let wire = codec
                 .encode(&WsIoPacket::new_event("e", Some(Bytes::from_static(b"payload"))))
                 .unwrap();
+
             let data = codec.decode(&wire).unwrap().data.unwrap();
             assert_eq!(data.as_ref(), b"payload");
             // ciborium only deserializes from readers, which cannot lend borrowed bytes.
@@ -256,24 +254,24 @@ mod tests {
     }
 
     impl WsIoPacketCustomCodec for ScalarCustomCodec {
-        fn decode(&self, bytes: &[u8]) -> Result<WsIoPacket> {
+        fn decode(&self, bytes: &[u8]) -> anyhow::Result<WsIoPacket> {
             ensure!(!self.fail, "custom decode failure");
             Ok(WsIoPacketCodec::Msgpack.decode(&Bytes::copy_from_slice(bytes))?)
         }
 
-        fn encode(&self, packet: &WsIoPacket) -> Result<Bytes> {
+        fn encode(&self, packet: &WsIoPacket) -> anyhow::Result<Bytes> {
             ensure!(!self.fail, "custom encode failure");
             Ok(WsIoPacketCodec::Msgpack.encode(packet)?)
         }
 
-        fn decode_data<'de>(&self, bytes: &'de [u8]) -> Result<Box<dyn ErasedDeserializer<'de> + 'de>> {
+        fn decode_data<'de>(&self, bytes: &'de [u8]) -> anyhow::Result<Box<dyn ErasedDeserializer<'de> + 'de>> {
             ensure!(!self.fail, "custom payload decode failure");
             ensure!(bytes.len() == 1, "expected a scalar byte");
             let decoder = U8Deserializer::<ValueError>::new(bytes[0]);
             Ok(Box::new(<dyn ErasedDeserializer>::erase(decoder)))
         }
 
-        fn encode_data(&self, data: &dyn ErasedSerialize) -> Result<Bytes> {
+        fn encode_data(&self, data: &dyn ErasedSerialize) -> anyhow::Result<Bytes> {
             ensure!(!self.fail, "custom payload encode failure");
             Ok(rmp_serde::to_vec_named(data)?.into())
         }

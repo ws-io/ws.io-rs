@@ -10,7 +10,6 @@ use std::{
     time::Duration,
 };
 
-use anyhow::Result;
 use bytes::Bytes;
 use http::{
     HeaderMap,
@@ -37,7 +36,10 @@ impl Body for TestBody {
     type Data = Bytes;
     type Error = Infallible;
 
-    fn poll_frame(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+    ) -> Poll<Option<anyhow::Result<Frame<Bytes>, Self::Error>>> {
         Poll::Ready(self.0.take().map(|bytes| Ok(Frame::data(bytes))))
     }
 }
@@ -46,7 +48,7 @@ impl Body for TestBody {
 pub(crate) async fn park_until_dropped(
     started: tokio::sync::mpsc::UnboundedSender<()>,
     _alive: tokio::sync::mpsc::UnboundedSender<()>,
-) -> Result<()> {
+) -> anyhow::Result<()> {
     started.send(()).unwrap();
     pending().await
 }

@@ -3,7 +3,6 @@ use std::{
     time::Duration,
 };
 
-use anyhow::Result;
 use serde::{
     Serialize,
     de::DeserializeOwned,
@@ -183,7 +182,7 @@ impl WsIoClientBuilder {
     pub fn on_session_close<H, Fut>(mut self, handler: H) -> Self
     where
         H: Fn(Arc<WsIoClientSession>) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<()>> + Send + 'static,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
         self.config.on_session_close_handler = Some(Box::new(move |session| Box::pin(handler(session))));
         self
@@ -201,7 +200,7 @@ impl WsIoClientBuilder {
     pub fn on_session_ready<H, Fut>(mut self, handler: H) -> Self
     where
         H: Fn(Arc<WsIoClientSession>) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<()>> + Send + 'static,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
         self.config.on_session_ready_handler = Some(Box::new(move |session| Box::pin(handler(session))));
         self
@@ -272,7 +271,7 @@ impl WsIoClientBuilder {
     pub fn request_modifier<M, Fut>(mut self, modifier: M) -> Self
     where
         M: Fn(Request<()>) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Request<()>>> + Send + 'static,
+        Fut: Future<Output = anyhow::Result<Request<()>>> + Send + 'static,
     {
         self.config.request_modifier = Some(Box::new(move |request| Box::pin(modifier(request))));
         self
@@ -315,7 +314,7 @@ impl WsIoClientBuilder {
     pub fn with_init_handler<H, Fut, D, R>(mut self, handler: H) -> Self
     where
         H: Fn(Arc<WsIoClientSession>, Option<D>) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Option<R>>> + Send + 'static,
+        Fut: Future<Output = anyhow::Result<Option<R>>> + Send + 'static,
         D: DeserializeOwned + Send + 'static,
         R: Serialize + Send + 'static,
     {

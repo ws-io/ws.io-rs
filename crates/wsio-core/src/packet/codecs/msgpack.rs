@@ -35,6 +35,7 @@ impl WsIoPacketMsgpackCodec {
         let mut buffer = Vec::with_capacity(encoded_packet_capacity(packet));
         rmp_serde::encode::write_named(&mut buffer, &packet.to_inner_ref())
             .map_err(WsIoError::codec(WsIoCodecOperation::Encode))?;
+
         Ok(buffer.into())
     }
 

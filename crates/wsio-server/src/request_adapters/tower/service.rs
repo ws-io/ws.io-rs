@@ -7,7 +7,6 @@ use std::{
     },
 };
 
-use anyhow::Result;
 use futures_util::future::Either;
 use http::{
     Request,
@@ -25,7 +24,7 @@ use super::super::service::{
 
 impl<ReqBody> TowerService<Request<ReqBody>> for NotFoundService {
     type Error = Infallible;
-    type Future = Ready<Result<Self::Response, Self::Error>>;
+    type Future = Ready<anyhow::Result<Self::Response, Self::Error>>;
     type Response = Response<EmptyBody>;
 
     #[inline]
@@ -34,7 +33,7 @@ impl<ReqBody> TowerService<Request<ReqBody>> for NotFoundService {
     }
 
     #[inline]
-    fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+    fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<anyhow::Result<(), Self::Error>> {
         Poll::Ready(Ok(()))
     }
 }
@@ -58,7 +57,7 @@ where
     }
 
     #[inline]
-    fn poll_ready(&mut self, ctx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+    fn poll_ready(&mut self, ctx: &mut Context<'_>) -> Poll<anyhow::Result<(), Self::Error>> {
         self.inner.poll_ready(ctx)
     }
 }
@@ -93,14 +92,14 @@ mod tests {
     };
 
     struct TestService {
-        ready_rx: Arc<parking_lot::Mutex<tokio::sync::mpsc::UnboundedReceiver<Result<(), &'static str>>>>,
+        ready_rx: Arc<parking_lot::Mutex<tokio::sync::mpsc::UnboundedReceiver<anyhow::Result<(), &'static str>>>>,
         requests_tx: tokio::sync::mpsc::UnboundedSender<Request<TestBody>>,
         ready: bool,
     }
 
     impl TestService {
         fn new(
-            ready_rx: tokio::sync::mpsc::UnboundedReceiver<Result<(), &'static str>>,
+            ready_rx: tokio::sync::mpsc::UnboundedReceiver<anyhow::Result<(), &'static str>>,
             requests_tx: tokio::sync::mpsc::UnboundedSender<Request<TestBody>>,
         ) -> Self {
             Self {
@@ -124,10 +123,10 @@ mod tests {
 
     impl TowerService<Request<TestBody>> for TestService {
         type Error = &'static str;
-        type Future = Ready<Result<Response<TestBody>, Self::Error>>;
+        type Future = Ready<anyhow::Result<Response<TestBody>, Self::Error>>;
         type Response = Response<TestBody>;
 
-        fn poll_ready(&mut self, ctx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        fn poll_ready(&mut self, ctx: &mut Context<'_>) -> Poll<anyhow::Result<(), Self::Error>> {
             if self.ready {
                 return Poll::Ready(Ok(()));
             }

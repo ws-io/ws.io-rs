@@ -3,7 +3,6 @@ use std::{
     thread,
 };
 
-use anyhow::Result;
 use bytes::Bytes;
 use zstd::{
     bulk::{
@@ -34,9 +33,9 @@ impl<Context> WsIoPacketContextCache<Context> {
     fn with_context<Output>(
         &self,
         max_contexts: usize,
-        create: impl FnOnce() -> Result<Context>,
-        operation: impl FnOnce(&mut Context) -> Result<Output>,
-    ) -> Result<Output> {
+        create: impl FnOnce() -> anyhow::Result<Context>,
+        operation: impl FnOnce(&mut Context) -> anyhow::Result<Output>,
+    ) -> anyhow::Result<Output> {
         let cached_context = self.contexts.lock().pop();
         let mut context = cached_context.map_or_else(create, Ok)?;
         let result = operation(&mut context);
@@ -73,7 +72,7 @@ impl WsIoPacketZstdContextPool {
         &self,
         bytes: &[u8],
         header: WsIoPacketCompressionFrameHeader,
-    ) -> Result<Vec<u8>> {
+    ) -> anyhow::Result<Vec<u8>> {
         self.compressors.with_context(
             self.max_contexts,
             || Ok(Compressor::new(self.compression_level)?),
@@ -92,7 +91,7 @@ impl WsIoPacketZstdContextPool {
     }
 
     #[inline]
-    pub(in super::super) fn decompress(&self, payload: &[u8], original_length: usize) -> Result<Bytes> {
+    pub(in super::super) fn decompress(&self, payload: &[u8], original_length: usize) -> anyhow::Result<Bytes> {
         self.decompressors.with_context(
             self.max_contexts,
             || Ok(Decompressor::new()?),
@@ -113,7 +112,7 @@ mod tests {
         assert!(cache.with_context(1, || bail!("creation failed"), |_| Ok(())).is_err());
 
         assert!(cache.contexts.lock().is_empty());
-        let result: Result<()> = cache.with_context(
+        let result: anyhow::Result<()> = cache.with_context(
             1,
             || Ok(7),
             |context| {

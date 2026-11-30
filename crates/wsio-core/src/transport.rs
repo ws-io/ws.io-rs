@@ -13,7 +13,6 @@ use tokio::{
     sync::{
         OwnedSemaphorePermit,
         Semaphore,
-        mpsc,
     },
     time::timeout,
 };
@@ -105,7 +104,7 @@ pub async fn encode_packet_to_message(
 /// [`validate_transport_config`] leaves room for. Messages are taken one at a time, so a slow socket
 /// keeps the channel full and backpressure reaches producers as without batching. Messages queued
 /// behind a Close frame are discarded.
-pub async fn write_websocket_messages<W>(mut message_rx: mpsc::Receiver<Message>, mut writer: W)
+pub async fn write_websocket_messages<W>(mut message_rx: tokio::sync::mpsc::Receiver<Message>, mut writer: W)
 where
     W: Sink<Message> + Unpin,
 {
@@ -280,7 +279,7 @@ mod tests {
     async fn writer_delivers_every_message_across_batches_and_stops_at_close() {
         let binary = |index: u8| Message::Binary(Bytes::from(vec![index]));
         for close_at in [None, Some(WRITE_BATCH_SIZE)] {
-            let (message_tx, message_rx) = mpsc::channel(WRITE_BATCH_SIZE * 2);
+            let (message_tx, message_rx) = tokio::sync::mpsc::channel(WRITE_BATCH_SIZE * 2);
             let total = u8::try_from(WRITE_BATCH_SIZE + 2).unwrap();
             for index in 0..total {
                 let message = if close_at == Some(usize::from(index)) {

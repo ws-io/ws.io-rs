@@ -1,4 +1,3 @@
-use anyhow::Result;
 use bytes::Bytes;
 use lz4_flex::block::{
     compress_into,
@@ -40,7 +39,7 @@ impl Default for WsIoPacketLz4TransformerConfig {
     }
 }
 
-pub(super) fn compress_frame(bytes: &[u8], header: WsIoPacketCompressionFrameHeader) -> Result<Vec<u8>> {
+pub(super) fn compress_frame(bytes: &[u8], header: WsIoPacketCompressionFrameHeader) -> anyhow::Result<Vec<u8>> {
     let capacity = get_maximum_output_size(bytes.len());
     let mut output = header.allocate(capacity)?;
     output.resize(COMPRESSION_FRAME_HEADER_SIZE + capacity, 0);
@@ -49,7 +48,7 @@ pub(super) fn compress_frame(bytes: &[u8], header: WsIoPacketCompressionFrameHea
     Ok(output)
 }
 
-pub(super) fn decompress(payload: &[u8], original_length: usize) -> Result<Bytes> {
+pub(super) fn decompress(payload: &[u8], original_length: usize) -> anyhow::Result<Bytes> {
     let mut output = vec![0; original_length];
     let decoded_length = decompress_into(payload, &mut output)?;
     output.truncate(decoded_length);

@@ -16,7 +16,6 @@ use std::{
     time::Duration,
 };
 
-use anyhow::Result;
 use bytes::Bytes;
 use foldhash::HashSet;
 use futures_util::FutureExt;
@@ -35,9 +34,7 @@ use serde::{
 };
 use tokio::{
     select,
-    sync::mpsc::error::TrySendError,
     time::{
-        Instant,
         sleep,
         timeout,
         timeout_at,
@@ -408,9 +405,12 @@ impl WsIoServerConnection {
     }
 
     /// Queues an event without waiting; a connection that is not ready reports `Closed`.
-    pub(crate) fn try_emit_event_message(&self, message: Message) -> Result<(), TrySendError<Message>> {
+    pub(crate) fn try_emit_event_message(
+        &self,
+        message: Message,
+    ) -> anyhow::Result<(), tokio::sync::mpsc::error::TrySendError<Message>> {
         if !self.is_ready() {
-            return Err(TrySendError::Closed(message));
+            return Err(tokio::sync::mpsc::error::TrySendError::Closed(message));
         }
 
         self.message_tx.try_send(message)
@@ -428,6 +428,7 @@ impl WsIoServerConnection {
                         error = &err as &(dyn std::error::Error + 'static),
                         "failed to decode client packet"
                     );
+
                     return Err(err);
                 },
             }
@@ -602,17 +603,21 @@ impl WsIoServerConnection {
     pub async fn disconnect(&self) {
         self.disconnect_after(
             self.send_packet(&WsIoPacket::new_disconnect()),
-            Instant::now().checked_add(self.namespace.config.disconnect_timeout),
+            tokio::time::Instant::now().checked_add(self.namespace.config.disconnect_timeout),
         )
         .await;
     }
 
     /// Same as [`Self::disconnect`] with an already encoded Disconnect packet, queued before `deadline`.
-    pub(crate) async fn disconnect_with_message(&self, message: Message, deadline: Option<Instant>) {
+    pub(crate) async fn disconnect_with_message(&self, message: Message, deadline: Option<tokio::time::Instant>) {
         self.disconnect_after(self.send_message(message), deadline).await;
     }
 
-    async fn disconnect_after(&self, send_disconnect: impl Future<Output = WsIoResult<()>>, deadline: Option<Instant>) {
+    async fn disconnect_after(
+        &self,
+        send_disconnect: impl Future<Output = WsIoResult<()>>,
+        deadline: Option<tokio::time::Instant>,
+    ) {
         #[cfg(feature = "tracing")]
         tracing::debug!(connection_id = self.id, "disconnecting server connection");
 
@@ -725,7 +730,7 @@ impl WsIoServerConnection {
     pub fn on<H, Fut, D>(&self, event: impl AsRef<str>, handler: H) -> u32
     where
         H: Fn(Arc<WsIoServerConnection>, Arc<D>) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<()>> + Send + 'static,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
         D: DeserializeOwned + Send + Sync + 'static,
     {
         self.event_registry.on(event.as_ref(), handler)
@@ -734,7 +739,7 @@ impl WsIoServerConnection {
     pub fn on_close<H, Fut>(&self, handler: H)
     where
         H: Fn(Arc<WsIoServerConnection>) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<()>> + Send + 'static,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
         let handler: BoxAsyncUnaryResultHandler<Self> = Box::new(move |connection| Box::pin(handler(connection)));
         *self.on_close_handler.lock() = Some(handler);
@@ -764,7 +769,7 @@ static NEXT_CONNECTION_ID: AtomicU64 = AtomicU64::new(0);
 
 /// Runs `future` until `deadline`, or without a limit when the deadline overflowed (for example a
 /// `Duration::MAX` timeout); returns `None` if the deadline passed first.
-pub(crate) async fn until_deadline<F: Future>(deadline: Option<Instant>, future: F) -> Option<F::Output> {
+pub(crate) async fn until_deadline<F: Future>(deadline: Option<tokio::time::Instant>, future: F) -> Option<F::Output> {
     match deadline {
         Some(deadline) => timeout_at(deadline, future).await.ok(),
         None => Some(future.await),
@@ -818,11 +823,11 @@ mod tests {
 
     #[async_trait]
     impl WsIoPacketCustomTransformer for ReadyGateTransformer {
-        async fn decode(&self, bytes: &[u8]) -> Result<Bytes> {
+        async fn decode(&self, bytes: &[u8]) -> anyhow::Result<Bytes> {
             Ok(Bytes::copy_from_slice(bytes))
         }
 
-        async fn encode(&self, bytes: &[u8]) -> Result<Bytes> {
+        async fn encode(&self, bytes: &[u8]) -> anyhow::Result<Bytes> {
             if matches!(
                 WsIoPacketCodec::Msgpack.decode(&Bytes::copy_from_slice(bytes))?.r#type,
                 WsIoPacketType::Ready
@@ -881,7 +886,7 @@ mod tests {
         assert!(matches!(packet.r#type, WsIoPacketType::Ready));
     }
 
-    async fn stall_or_fail(stalls: bool, message: &'static str) -> Result<()> {
+    async fn stall_or_fail(stalls: bool, message: &'static str) -> anyhow::Result<()> {
         if stalls {
             pending::<()>().await;
         }
@@ -940,6 +945,7 @@ mod tests {
         let connection_clone = Arc::clone(&connection);
         let handshake =
             tokio::task::spawn(async move { incoming(&connection_clone, WsIoPacket::new_init(None)).await });
+
         assert_eq!(timeout(TEST_TIMEOUT, started_rx.recv()).await.unwrap(), Some(()));
 
         assert_eq!(connection.state.get(), ConnectionState::Initiating);
@@ -1121,6 +1127,7 @@ mod tests {
             ))
             .unwrap()
             .len();
+
         let (_server, connection, mut messages, events) =
             new_connection(|builder| builder.channel_capacity(16).max_pending_event_bytes(2 * event_size));
 

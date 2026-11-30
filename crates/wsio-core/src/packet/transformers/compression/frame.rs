@@ -1,5 +1,4 @@
 use anyhow::{
-    Result,
     anyhow,
     bail,
     ensure,
@@ -53,7 +52,7 @@ impl WsIoPacketCompressionFrameHeader {
     }
 
     #[inline]
-    pub(in super::super) fn allocate(self, payload_capacity: usize) -> Result<Vec<u8>> {
+    pub(in super::super) fn allocate(self, payload_capacity: usize) -> anyhow::Result<Vec<u8>> {
         let capacity = COMPRESSION_FRAME_HEADER_SIZE
             .checked_add(payload_capacity)
             .ok_or_else(|| anyhow!("ws.io compression frame size overflow"))?;
@@ -75,7 +74,7 @@ impl WsIoPacketCompressionFrameHeader {
     }
 
     #[inline]
-    pub(super) fn decode(bytes: &[u8]) -> Result<Self> {
+    pub(super) fn decode(bytes: &[u8]) -> anyhow::Result<Self> {
         ensure!(
             bytes.len() >= COMPRESSION_FRAME_HEADER_SIZE,
             "ws.io compression frame is too short"
@@ -107,7 +106,7 @@ impl WsIoPacketCompressionFrameHeader {
     }
 
     #[inline]
-    pub(super) fn encode_payload(self, payload: &[u8]) -> Result<Bytes> {
+    pub(super) fn encode_payload(self, payload: &[u8]) -> anyhow::Result<Bytes> {
         let mut output = self.allocate(payload.len())?;
         output.extend_from_slice(payload);
         Ok(output.into())

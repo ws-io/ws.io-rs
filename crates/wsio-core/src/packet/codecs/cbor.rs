@@ -36,6 +36,7 @@ impl WsIoPacketCborCodec {
         let mut buffer = Vec::with_capacity(encoded_packet_capacity(packet));
         ciborium::into_writer(&packet.to_inner_ref(), &mut buffer)
             .map_err(WsIoError::codec(WsIoCodecOperation::Encode))?;
+
         Ok(Bytes::from(buffer))
     }
 

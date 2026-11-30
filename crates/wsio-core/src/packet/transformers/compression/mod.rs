@@ -4,7 +4,6 @@ use std::{
 };
 
 use anyhow::{
-    Result,
     anyhow,
     ensure,
 };
@@ -70,7 +69,7 @@ impl WsIoPacketCompressionBackend {
         }
     }
 
-    fn compress_frame(&self, bytes: &[u8], header: WsIoPacketCompressionFrameHeader) -> Result<Vec<u8>> {
+    fn compress_frame(&self, bytes: &[u8], header: WsIoPacketCompressionFrameHeader) -> anyhow::Result<Vec<u8>> {
         match self {
             #[cfg(feature = "packet-transformer-lz4")]
             Self::Lz4 => lz4::compress_frame(bytes, header),
@@ -80,7 +79,7 @@ impl WsIoPacketCompressionBackend {
         }
     }
 
-    fn decompress(&self, payload: &[u8], original_length: usize) -> Result<Bytes> {
+    fn decompress(&self, payload: &[u8], original_length: usize) -> anyhow::Result<Bytes> {
         match self {
             #[cfg(feature = "packet-transformer-lz4")]
             Self::Lz4 => lz4::decompress(payload, original_length),
@@ -117,7 +116,7 @@ impl WsIoPacketCompressionTransformer {
         }))
     }
 
-    pub(super) async fn acquire_blocking_permit(&self) -> Result<OwnedSemaphorePermit> {
+    pub(super) async fn acquire_blocking_permit(&self) -> anyhow::Result<OwnedSemaphorePermit> {
         Ok(Arc::clone(&self.0.blocking_semaphore).acquire_owned().await?)
     }
 
@@ -201,8 +200,8 @@ impl WsIoPacketCompressionTransformer {
     async fn process(
         &self,
         work_size: usize,
-        operation: impl FnOnce(&WsIoPacketCompressionBackend) -> Result<Bytes> + Send + 'static,
-    ) -> Result<Bytes> {
+        operation: impl FnOnce(&WsIoPacketCompressionBackend) -> anyhow::Result<Bytes> + Send + 'static,
+    ) -> anyhow::Result<Bytes> {
         if work_size >= self.0.blocking_threshold && Handle::try_current().is_ok() {
             let permit = self.acquire_blocking_permit().await?;
             let state = Arc::clone(&self.0);

@@ -16,7 +16,6 @@ use num_enum::{
     IntoPrimitive,
     TryFromPrimitive,
 };
-use parking_lot::Mutex;
 use tokio::{
     select,
     time::{
@@ -58,7 +57,7 @@ enum SessionState {
     Ready,
 }
 
-type TaskSlot = Mutex<Option<tokio::task::JoinHandle<()>>>;
+type TaskSlot = parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>;
 
 /// Takes the handle out first so `abort` never runs under the lock.
 fn abort_task(slot: &TaskSlot) {
@@ -107,14 +106,14 @@ impl WsIoClientSession {
         (
             Arc::new(Self {
                 cancel_token: CancellationToken::new(),
-                event_dispatcher_task: Mutex::new(None),
+                event_dispatcher_task: parking_lot::Mutex::new(None),
                 event_queue_tx,
-                init_timeout_task: Mutex::new(None),
+                init_timeout_task: parking_lot::Mutex::new(None),
                 message_tx,
                 pending_event_budget,
-                ping_task: Mutex::new(None),
+                ping_task: parking_lot::Mutex::new(None),
                 reached_ready: AtomicBool::new(false),
-                ready_timeout_task: Mutex::new(None),
+                ready_timeout_task: parking_lot::Mutex::new(None),
                 runtime,
                 state: AtomicEnumCell::new(SessionState::AwaitingInit),
             }),
@@ -326,6 +325,7 @@ impl WsIoClientSession {
                         error = &err as &(dyn std::error::Error + 'static),
                         "failed to decode server packet"
                     );
+
                     return Err(err);
                 },
             }
@@ -428,6 +428,7 @@ impl WsIoClientSession {
                             error = &_err as &(dyn std::error::Error + 'static),
                             "client event dispatcher failed; closing session"
                         );
+
                         session.close();
                         break;
                     }
@@ -659,6 +660,7 @@ mod tests {
             ))
             .unwrap()
             .len();
+
         let (session, mut messages, events) =
             new_session(|builder| builder.channel_capacity(16).max_pending_event_bytes(2 * event_size));
 

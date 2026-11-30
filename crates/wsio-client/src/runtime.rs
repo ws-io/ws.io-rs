@@ -13,7 +13,6 @@ use std::{
     time::Duration,
 };
 
-use anyhow::Result;
 use arc_swap::{
     ArcSwap,
     ArcSwapOption,
@@ -396,6 +395,7 @@ impl WsIoClientRuntime {
             action: "emit",
             state: "disconnected".to_owned(),
         };
+
         select! {
             biased;
             () = send_event_message_tx.closed() => return Err(disconnected()),
@@ -447,7 +447,7 @@ impl WsIoClientRuntime {
     pub(crate) fn on<H, Fut, D>(&self, event: &str, handler: H) -> u32
     where
         H: Fn(Arc<WsIoClientSession>, Arc<D>) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<()>> + Send + 'static,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
         D: DeserializeOwned + Send + Sync + 'static,
     {
         self.event_registry.on(event, handler)
@@ -528,11 +528,11 @@ mod tests {
 
     #[async_trait]
     impl WsIoPacketCustomTransformer for StalledEventTransformer {
-        async fn decode(&self, bytes: &[u8]) -> Result<Bytes> {
+        async fn decode(&self, bytes: &[u8]) -> anyhow::Result<Bytes> {
             Ok(Bytes::copy_from_slice(bytes))
         }
 
-        async fn encode(&self, bytes: &[u8]) -> Result<Bytes> {
+        async fn encode(&self, bytes: &[u8]) -> anyhow::Result<Bytes> {
             if matches!(
                 WsIoPacketCodec::Msgpack.decode(&Bytes::copy_from_slice(bytes))?.r#type,
                 WsIoPacketType::Event
