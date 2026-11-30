@@ -40,8 +40,8 @@ jobs:
         with:
           tool: ${{ runner.os == 'Linux' && 'cargo-llvm-cov,mold' || 'cargo-llvm-cov' }}
 
-      - name: Run tests with coverage
-        run: cargo ${{ runner.os == 'Linux' && 'coverage-generate' || 'coverage' }}
+      - name: Run tests with coverage, including platform permission cases
+        run: cargo ${{ runner.os == 'Linux' && 'coverage-generate' || 'coverage' }} -- --include-ignored
 
       - name: Upload coverage to Codecov
         if: ${{ runner.os == 'Linux' }}
