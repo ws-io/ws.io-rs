@@ -3,6 +3,7 @@ use std::{
     sync::{
         Arc,
         atomic::{
+            AtomicBool,
             AtomicUsize,
             Ordering,
         },
@@ -11,11 +12,6 @@ use std::{
 
 use foldhash::HashMap;
 use futures_util::future::join_all;
-use kikiutils::atomic::enum_cell::AtomicEnumCell;
-use num_enum::{
-    IntoPrimitive,
-    TryFromPrimitive,
-};
 use serde::Serialize;
 
 use crate::{
@@ -36,21 +32,13 @@ use crate::{
     },
 };
 
-#[repr(u8)]
-#[derive(Clone, Copy, Debug, Eq, IntoPrimitive, PartialEq, TryFromPrimitive)]
-pub(crate) enum WsIoServerRuntimeStatus {
-    Running,
-    Stopped,
-    Stopping,
-}
-
 #[derive(Debug)]
 pub(crate) struct WsIoServerRuntime {
     pub(crate) config: WsIoServerConfig,
     connection_count: AtomicUsize,
     namespaces: parking_lot::RwLock<HashMap<String, Arc<WsIoServerNamespace>>>,
     shutdown_completion: Arc<WsIoLifecycleCompletionSlot>,
-    pub(crate) status: AtomicEnumCell<WsIoServerRuntimeStatus>,
+    running: AtomicBool,
 }
 
 impl WsIoServerRuntime {
@@ -60,7 +48,7 @@ impl WsIoServerRuntime {
             connection_count: AtomicUsize::new(0),
             namespaces: parking_lot::RwLock::new(HashMap::default()),
             shutdown_completion: Arc::new(WsIoLifecycleCompletionSlot::default()),
-            status: AtomicEnumCell::new(WsIoServerRuntimeStatus::Running),
+            running: AtomicBool::new(true),
         })
     }
 
@@ -70,25 +58,23 @@ impl WsIoServerRuntime {
     }
 
     async fn shutdown_inner(&self) {
-        match self.status.get() {
-            WsIoServerRuntimeStatus::Stopped => {
-                #[cfg(feature = "tracing")]
-                tracing::trace!("server shutdown ignored because runtime is already stopped");
-                return;
-            },
-            WsIoServerRuntimeStatus::Running => {
-                #[cfg(feature = "tracing")]
-                tracing::info!(namespace_count = self.namespace_count(), "shutting down server runtime");
-                self.status.store(WsIoServerRuntimeStatus::Stopping);
-            },
-            WsIoServerRuntimeStatus::Stopping => unreachable!(),
+        if !self.running.swap(false, Ordering::SeqCst) {
+            #[cfg(feature = "tracing")]
+            tracing::trace!("server shutdown ignored because runtime is already stopped");
+            return;
         }
 
+        #[cfg(feature = "tracing")]
+        tracing::info!(namespace_count = self.namespace_count(), "shutting down server runtime");
         join_all(self.clone_namespaces().iter().map(WsIoServerNamespace::shutdown)).await;
-        self.status.store(WsIoServerRuntimeStatus::Stopped);
 
         #[cfg(feature = "tracing")]
         tracing::info!("server runtime stopped");
+    }
+
+    #[inline]
+    pub(crate) fn is_running(&self) -> bool {
+        self.running.load(Ordering::SeqCst)
     }
 
     #[inline]
@@ -114,9 +100,8 @@ impl WsIoServerRuntime {
     }
 
     pub(crate) async fn emit<D: Serialize>(&self, event: &str, data: Option<&D>) -> WsIoResult<()> {
-        let status = self.status.get();
-        if status != WsIoServerRuntimeStatus::Running {
-            return Err(WsIoError::invalid_state("emit", status));
+        if !self.is_running() {
+            return Err(WsIoError::invalid_state("emit", format_args!("not running")));
         }
 
         #[cfg(feature = "tracing")]

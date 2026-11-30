@@ -11,10 +11,7 @@ use tokio::{
     time::Instant,
 };
 
-use super::super::{
-    NamespaceStatus,
-    WsIoServerNamespace,
-};
+use super::super::WsIoServerNamespace;
 use crate::{
     connection::{
         WsIoServerConnection,
@@ -160,9 +157,8 @@ impl WsIoServerNamespaceBroadcastOperator {
     /// The transformed packet must fit the configured outgoing message limit.
     /// Success is not a delivery acknowledgement; disconnected broadcast targets may be skipped.
     pub async fn emit<D: Serialize>(self, event: impl AsRef<str>, data: Option<&D>) -> WsIoResult<()> {
-        let status = self.namespace.status.get();
-        if status != NamespaceStatus::Running {
-            return Err(WsIoError::invalid_state("emit", status));
+        if !self.namespace.is_running() {
+            return Err(WsIoError::invalid_state("emit", format_args!("not running")));
         }
 
         let event = event.as_ref();

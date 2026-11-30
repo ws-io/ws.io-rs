@@ -1,6 +1,10 @@
 use std::sync::{
     Arc,
     Weak,
+    atomic::{
+        AtomicBool,
+        Ordering,
+    },
 };
 
 use dashmap::DashMap;
@@ -18,11 +22,6 @@ use hyper::upgrade::{
     Upgraded,
 };
 use hyper_util::rt::TokioIo;
-use kikiutils::atomic::enum_cell::AtomicEnumCell;
-use num_enum::{
-    IntoPrimitive,
-    TryFromPrimitive,
-};
 use roaring::RoaringTreemap;
 use serde::Serialize;
 use tokio::{
@@ -66,19 +65,8 @@ use crate::{
         },
         utils::lifecycle::WsIoLifecycleCompletionSlot,
     },
-    runtime::{
-        WsIoServerRuntime,
-        WsIoServerRuntimeStatus,
-    },
+    runtime::WsIoServerRuntime,
 };
-
-#[repr(u8)]
-#[derive(Clone, Copy, Debug, Eq, IntoPrimitive, PartialEq, TryFromPrimitive)]
-enum NamespaceStatus {
-    Running,
-    Stopped,
-    Stopping,
-}
 
 #[derive(Debug)]
 pub struct WsIoServerNamespace {
@@ -89,7 +77,7 @@ pub struct WsIoServerNamespace {
     rooms: DashMap<String, RoaringTreemap, RandomState>,
     runtime: Weak<WsIoServerRuntime>,
     shutdown_completion: Arc<WsIoLifecycleCompletionSlot>,
-    status: AtomicEnumCell<NamespaceStatus>,
+    running: AtomicBool,
 }
 
 impl WsIoServerNamespace {
@@ -102,7 +90,7 @@ impl WsIoServerNamespace {
             rooms: DashMap::default(),
             runtime: Arc::downgrade(runtime),
             shutdown_completion: Arc::new(WsIoLifecycleCompletionSlot::default()),
-            status: AtomicEnumCell::new(NamespaceStatus::Running),
+            running: AtomicBool::new(true),
         })
     }
 
@@ -123,13 +111,13 @@ impl WsIoServerNamespace {
             WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, Some(self.config.websocket_config))
                 .await;
 
-        let runtime_status = self.runtime.upgrade().map(|runtime| runtime.status.get());
-        if runtime_status != Some(WsIoServerRuntimeStatus::Running) || !self.status.is(NamespaceStatus::Running) {
+        let runtime_running = self.runtime.upgrade().is_some_and(|runtime| runtime.is_running());
+        if !runtime_running || !self.is_running() {
             #[cfg(feature = "tracing")]
             tracing::debug!(
                 namespace = self.config.path,
-                runtime_status = ?runtime_status,
-                namespace_status = ?self.status.get(),
+                runtime_running,
+                namespace_running = self.is_running(),
                 "rejecting upgraded request because server or namespace is not running"
             );
 
@@ -287,15 +275,12 @@ impl WsIoServerNamespace {
     async fn shutdown_inner(self: &Arc<Self>) {
         let connection_task_tracker = {
             let connection_task_tracker = self.connection_task_tracker.lock();
-            match self.status.get() {
-                NamespaceStatus::Stopped => return,
-                NamespaceStatus::Running => {
-                    #[cfg(feature = "tracing")]
-                    tracing::info!(namespace = self.config.path, "shutting down namespace");
-                    self.status.store(NamespaceStatus::Stopping);
-                },
-                NamespaceStatus::Stopping => unreachable!(),
+            if !self.running.swap(false, Ordering::SeqCst) {
+                return;
             }
+
+            #[cfg(feature = "tracing")]
+            tracing::info!(namespace = self.config.path, "shutting down namespace");
 
             connection_task_tracker.close();
             connection_task_tracker.clone()
@@ -304,8 +289,6 @@ impl WsIoServerNamespace {
         self.cancel_token.cancel();
         self.close_all();
         connection_task_tracker.wait().await;
-
-        self.status.store(NamespaceStatus::Stopped);
 
         #[cfg(feature = "tracing")]
         tracing::info!(namespace = self.config.path, "namespace stopped");
@@ -349,9 +332,9 @@ impl WsIoServerNamespace {
             "spawning WebSocket upgrade task"
         );
 
-        // Serialize task admission with the transition to Stopping.
+        // Serialize task admission with the start of shutdown.
         let connection_task_tracker = self.connection_task_tracker.lock();
-        if !self.status.is(NamespaceStatus::Running) {
+        if !self.is_running() {
             return;
         }
 
@@ -398,7 +381,7 @@ impl WsIoServerNamespace {
             return false;
         };
 
-        if !runtime.status.is(WsIoServerRuntimeStatus::Running) || !self.status.is(NamespaceStatus::Running) {
+        if !runtime.is_running() || !self.is_running() {
             return false;
         }
 
@@ -410,7 +393,7 @@ impl WsIoServerNamespace {
 
         // Shutdown may have taken its close_all() snapshot while this connection
         // was being registered. Remove it and let initialization close it if so.
-        if self.status.is(NamespaceStatus::Running) {
+        if self.is_running() {
             true
         } else {
             self.remove_connection(connection.id());
@@ -438,6 +421,11 @@ impl WsIoServerNamespace {
 
     pub fn close_all(self: &Arc<Self>) {
         WsIoServerNamespaceBroadcastOperator::new(Arc::clone(self)).close();
+    }
+
+    #[inline]
+    pub(crate) fn is_running(&self) -> bool {
+        self.running.load(Ordering::SeqCst)
     }
 
     pub fn connection_count(&self) -> usize {

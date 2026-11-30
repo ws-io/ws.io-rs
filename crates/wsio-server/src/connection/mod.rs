@@ -79,7 +79,6 @@ use crate::{
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Eq, IntoPrimitive, PartialEq, TryFromPrimitive)]
 enum ConnectionState {
-    Activating,
     AwaitingInit,
     Closed,
     Closing,
@@ -262,9 +261,7 @@ impl WsIoServerConnection {
             .await?;
         }
 
-        self.state
-            .try_transition(ConnectionState::Initiating, ConnectionState::Activating)
-            .map_err(|error| WsIoError::invalid_state("activate connection", error.actual))?;
+        self.ensure_state(ConnectionState::Initiating, "activate connection")?;
 
         if let Some(middleware) = &self.namespace.config.middleware {
             self.with_timeout(
@@ -280,7 +277,7 @@ impl WsIoServerConnection {
             .await?;
 
             // Abort before on-connect if middleware closed the connection.
-            self.ensure_state(ConnectionState::Activating, "activate connection")?;
+            self.ensure_state(ConnectionState::Initiating, "activate connection")?;
         }
 
         if let Some(on_connect_handler) = &self.namespace.config.on_connect_handler {
@@ -300,10 +297,10 @@ impl WsIoServerConnection {
         }
 
         // Queue Ready before allowing event sends or publishing the connection.
-        self.ensure_state(ConnectionState::Activating, "activate connection")?;
+        self.ensure_state(ConnectionState::Initiating, "activate connection")?;
         self.send_packet(&WsIoPacket::new_ready()).await?;
         self.state
-            .try_transition(ConnectionState::Activating, ConnectionState::Ready)
+            .try_transition(ConnectionState::Initiating, ConnectionState::Ready)
             .map_err(|error| WsIoError::invalid_state("activate connection", error.actual))?;
 
         if !self.namespace.insert_connection(self) {
@@ -575,8 +572,7 @@ impl WsIoServerConnection {
     pub fn close(&self) {
         let Ok(_previous) = self.state.try_update(|state| match state {
             ConnectionState::Closed | ConnectionState::Closing => None,
-            ConnectionState::Activating
-            | ConnectionState::AwaitingInit
+            ConnectionState::AwaitingInit
             | ConnectionState::Created
             | ConnectionState::Initiating
             | ConnectionState::Ready => Some(ConnectionState::Closing),
@@ -946,7 +942,7 @@ mod tests {
             tokio::task::spawn(async move { incoming(&connection_clone, WsIoPacket::new_init(None)).await });
         assert_eq!(timeout(TEST_TIMEOUT, started_rx.recv()).await.unwrap(), Some(()));
 
-        assert_eq!(connection.state.get(), ConnectionState::Activating);
+        assert_eq!(connection.state.get(), ConnectionState::Initiating);
         assert_eq!(connection.namespace.connection_count(), 0);
         timeout(TEST_TIMEOUT, connection.namespace.emit::<()>("before-ready", None))
             .await

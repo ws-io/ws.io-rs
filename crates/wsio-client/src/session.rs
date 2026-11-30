@@ -48,7 +48,6 @@ enum SessionState {
     AwaitingReady,
     Closed,
     Closing,
-    Created,
     Initiating,
     Ready,
 }
@@ -109,7 +108,7 @@ impl WsIoClientSession {
                 ping_task: Mutex::new(None),
                 ready_timeout_task: Mutex::new(None),
                 runtime,
-                state: AtomicEnumCell::new(SessionState::Created),
+                state: AtomicEnumCell::new(SessionState::AwaitingInit),
             }),
             message_rx,
             event_queue_rx,
@@ -289,7 +288,6 @@ impl WsIoClientSession {
             SessionState::Closed | SessionState::Closing => None,
             SessionState::AwaitingInit
             | SessionState::AwaitingReady
-            | SessionState::Created
             | SessionState::Initiating
             | SessionState::Ready => Some(SessionState::Closing),
         }) else {
@@ -342,7 +340,6 @@ impl WsIoClientSession {
     }
 
     pub(super) fn init(self: &Arc<Self>) {
-        self.state.store(SessionState::AwaitingInit);
         #[cfg(feature = "tracing")]
         tracing::debug!("client session awaiting server init packet");
         let session = Arc::clone(self);
@@ -510,8 +507,6 @@ mod tests {
     #[tokio::test]
     async fn handshake_rejects_out_of_order_packets_and_gates_events_until_ready() {
         let (session, mut messages, mut events) = new_session(|builder| builder);
-        assert!(incoming(&session, WsIoPacket::new_init(None)).await.is_err());
-        assert!(incoming(&session, WsIoPacket::new_ready()).await.is_err());
         session.init();
         assert!(incoming(&session, WsIoPacket::new_ready()).await.is_err());
         incoming(&session, WsIoPacket::new_event("early", None)).await.unwrap();

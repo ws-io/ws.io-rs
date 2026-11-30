@@ -1,4 +1,10 @@
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{
+        AtomicBool,
+        Ordering,
+    },
+};
 
 use anyhow::Result;
 use arc_swap::{
@@ -6,11 +12,6 @@ use arc_swap::{
     ArcSwapOption,
 };
 use futures_util::StreamExt;
-use kikiutils::atomic::enum_cell::AtomicEnumCell;
-use num_enum::{
-    IntoPrimitive,
-    TryFromPrimitive,
-};
 use serde::{
     Serialize,
     de::DeserializeOwned,
@@ -53,14 +54,6 @@ use crate::{
     session::WsIoClientSession,
 };
 
-#[repr(u8)]
-#[derive(Clone, Copy, Debug, Eq, IntoPrimitive, PartialEq, TryFromPrimitive)]
-enum RuntimeStatus {
-    Running,
-    Stopped,
-    Stopping,
-}
-
 /// Task handles owned by the lifecycle; only reachable while holding `lifecycle_lock`.
 #[derive(Debug, Default)]
 struct LifecycleTasks {
@@ -79,7 +72,7 @@ pub(crate) struct WsIoClientRuntime {
     lifecycle_lock: tokio::sync::Mutex<LifecycleTasks>,
     send_event_message_tx: ArcSwapOption<tokio::sync::mpsc::Sender<Message>>,
     session: ArcSwapOption<WsIoClientSession>,
-    status: AtomicEnumCell<RuntimeStatus>,
+    running: AtomicBool,
     pub(crate) wake_send_event_message_task_notify: Notify,
 }
 
@@ -102,7 +95,7 @@ impl WsIoClientRuntime {
             lifecycle_lock: tokio::sync::Mutex::new(LifecycleTasks::default()),
             send_event_message_tx: ArcSwapOption::new(None),
             session: ArcSwapOption::new(None),
-            status: AtomicEnumCell::new(RuntimeStatus::Stopped),
+            running: AtomicBool::new(false),
             wake_send_event_message_task_notify: Notify::new(),
         })
     }
@@ -110,19 +103,14 @@ impl WsIoClientRuntime {
     async fn connect_inner(self: &Arc<Self>) {
         let mut lifecycle_tasks = self.lifecycle_lock.lock().await;
 
-        match self.status.get() {
-            RuntimeStatus::Running => {
-                #[cfg(feature = "tracing")]
-                tracing::trace!("connect request ignored because client is already running");
-                return;
-            },
-            RuntimeStatus::Stopped => {
-                #[cfg(feature = "tracing")]
-                tracing::info!("starting client runtime");
-                self.status.store(RuntimeStatus::Running);
-            },
-            RuntimeStatus::Stopping => unreachable!(),
+        if self.running.swap(true, Ordering::SeqCst) {
+            #[cfg(feature = "tracing")]
+            tracing::trace!("connect request ignored because client is already running");
+            return;
         }
+
+        #[cfg(feature = "tracing")]
+        tracing::info!("starting client runtime");
 
         self.cancel_token.store(Arc::new(CancellationToken::new()));
 
@@ -159,7 +147,7 @@ impl WsIoClientRuntime {
         // Publish the queue before starting connections and their ready callbacks.
         let runtime = Arc::clone(self);
         lifecycle_tasks.connection_loop = Some(tokio::task::spawn(async move {
-            while runtime.status.is(RuntimeStatus::Running) {
+            while runtime.running.load(Ordering::SeqCst) {
                 if let Err(_err) = runtime.run_connection().await {
                     #[cfg(feature = "tracing")]
                     tracing::debug!(
@@ -168,7 +156,7 @@ impl WsIoClientRuntime {
                     );
                 }
 
-                if runtime.status.is(RuntimeStatus::Running) {
+                if runtime.running.load(Ordering::SeqCst) {
                     let cancel_token = runtime.cancel_token();
                     #[cfg(feature = "tracing")]
                     tracing::trace!(
@@ -190,19 +178,14 @@ impl WsIoClientRuntime {
     async fn disconnect_inner(&self) {
         let mut lifecycle_tasks = self.lifecycle_lock.lock().await;
 
-        match self.status.get() {
-            RuntimeStatus::Stopped => {
-                #[cfg(feature = "tracing")]
-                tracing::trace!("disconnect request ignored because client is already stopped");
-                return;
-            },
-            RuntimeStatus::Running => {
-                #[cfg(feature = "tracing")]
-                tracing::debug!("stopping client runtime");
-                self.status.store(RuntimeStatus::Stopping);
-            },
-            RuntimeStatus::Stopping => unreachable!(),
+        if !self.running.swap(false, Ordering::SeqCst) {
+            #[cfg(feature = "tracing")]
+            tracing::trace!("disconnect request ignored because client is already stopped");
+            return;
         }
+
+        #[cfg(feature = "tracing")]
+        tracing::debug!("stopping client runtime");
 
         self.send_event_message_tx.store(None);
 
@@ -217,8 +200,6 @@ impl WsIoClientRuntime {
         if let Some(connection_loop_task) = lifecycle_tasks.connection_loop.take() {
             let _ = connection_loop_task.await;
         }
-
-        self.status.store(RuntimeStatus::Stopped);
 
         #[cfg(feature = "tracing")]
         tracing::info!("client runtime stopped");
