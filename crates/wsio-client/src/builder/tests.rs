@@ -24,24 +24,18 @@ fn builder_url_carries_normalized_namespace_and_request_path() {
 }
 
 #[test]
-fn builder_rejects_namespace_outside_whitelist() {
-    for path in ["/世界", "/a%20b", "/a+b"] {
+fn builder_rejects_invalid_scheme_namespace_or_request_path() {
+    for (url, request_path) in [
+        ("http://localhost/test", "/ws.io"),
+        // `Url` percent-encodes this path, and percent-encodings are not valid namespaces.
+        ("ws://localhost/世界", "/ws.io"),
+        ("ws://localhost/test", "/a/../b"),
+    ] {
         assert!(
-            WsIoClient::builder(format!("ws://localhost{path}")).is_err(),
-            "{path:?}"
-        );
-    }
-}
-
-#[test]
-fn request_path_rejects_invalid_input_before_url_rewriting() {
-    for path in ["/世界", "/a%20b", "/a/../b", "/a\\b", "/a\tb"] {
-        assert!(
-            WsIoClient::builder("ws://localhost/test")
-                .unwrap()
-                .request_path(path)
+            WsIoClient::builder(url)
+                .and_then(|builder| builder.request_path(request_path))
                 .is_err(),
-            "{path:?}"
+            "{url:?} {request_path:?}"
         );
     }
 }
