@@ -92,6 +92,24 @@ impl WsIoPacket {
         }
     }
 
+    /// Creates an outgoing event, encoding its optional payload with the selected codec.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WsIoError::EmptyEventName`] before encoding if the name is empty,
+    /// or the codec error if payload serialization fails.
+    pub fn from_event_data<D: Serialize>(
+        event: &str,
+        data: Option<&D>,
+        codec: &codecs::WsIoPacketCodec,
+    ) -> WsIoResult<Self> {
+        crate::event::validate_event_name(event)?;
+        Ok(Self::new_event(
+            event,
+            data.map(|data| codec.encode_data(data)).transpose()?,
+        ))
+    }
+
     pub fn new_init(data: Option<Bytes>) -> Self {
         Self::new(WsIoPacketType::Init, None, data)
     }

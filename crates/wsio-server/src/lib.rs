@@ -55,6 +55,7 @@ impl WsIoServer {
     /// Broadcasts to every registered namespace with
     /// [`WsIoServerNamespaceBroadcastOperator::emit`](crate::namespace::operators::broadcast::WsIoServerNamespaceBroadcastOperator::emit).
     ///
+    /// The event name must be nonempty, even when no namespaces are registered.
     /// An error from one namespace does not roll back sends accepted by other namespaces.
     pub async fn emit<D: Serialize>(&self, event: impl AsRef<str>, data: Option<&D>) -> WsIoResult<()> {
         self.0.emit(event.as_ref(), data).await

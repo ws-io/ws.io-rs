@@ -47,7 +47,10 @@ use crate::{
             WsIoError,
             WsIoResult,
         },
-        event::registry::WsIoEventRegistry,
+        event::{
+            registry::WsIoEventRegistry,
+            validate_event_name,
+        },
         packet::WsIoPacket,
         traits::task::spawner::TaskSpawner,
         transport::{
@@ -372,6 +375,7 @@ impl WsIoClientRuntime {
     }
 
     pub(crate) async fn emit<D: Serialize>(&self, event: &str, data: Option<&D>) -> WsIoResult<()> {
+        validate_event_name(event)?;
         let send_event_message_tx = self
             .send_event_message_tx
             .load_full()
@@ -389,12 +393,8 @@ impl WsIoClientRuntime {
             biased;
             () = send_event_message_tx.closed() => return Err(disconnected()),
             result = async {
-                let message = self.encode_packet_to_message(&WsIoPacket::new_event(
-                    event,
-                    data.map(|data| self.config.packet_codec.encode_data(data))
-                        .transpose()?,
-                ))
-                .await?;
+                let packet = WsIoPacket::from_event_data(event, data, &self.config.packet_codec)?;
+                let message = self.encode_packet_to_message(&packet).await?;
 
                 send_event_message_tx.send(message).await.map_err(|_| disconnected())?;
                 Ok::<(), WsIoError>(())
@@ -591,6 +591,11 @@ mod tests {
             .unwrap();
 
         timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
+        assert!(matches!(
+            client.emit::<()>("", None).await,
+            Err(WsIoError::EmptyEventName)
+        ));
+
         timeout(TEST_TIMEOUT, client.emit("queued", Some(&7_u8)))
             .await
             .unwrap()
@@ -622,6 +627,10 @@ mod tests {
         drop(server);
         drop(listener);
         timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
+        assert!(matches!(
+            client.emit::<()>("", None).await,
+            Err(WsIoError::EmptyEventName)
+        ));
     }
 
     #[tokio::test]

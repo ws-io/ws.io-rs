@@ -21,6 +21,7 @@ use crate::{
             WsIoError,
             WsIoResult,
         },
+        event::validate_event_name,
         utils::{
             lifecycle::WsIoLifecycleCompletionSlot,
             path::resolve_path,
@@ -100,6 +101,7 @@ impl WsIoServerRuntime {
     }
 
     pub(crate) async fn emit<D: Serialize>(&self, event: &str, data: Option<&D>) -> WsIoResult<()> {
+        validate_event_name(event)?;
         if !self.is_running() {
             return Err(WsIoError::invalid_state("emit", format_args!("not running")));
         }

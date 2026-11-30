@@ -26,6 +26,9 @@ pub enum WsIoError {
         source: WsIoBoxError,
     },
 
+    #[error("event name cannot be empty")]
+    EmptyEventName,
+
     /// A user callback returned an error.
     #[error("{handler} handler failed")]
     Handler {

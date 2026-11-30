@@ -19,6 +19,7 @@ use crate::{
             WsIoError,
             WsIoResult,
         },
+        event::validate_event_name,
         packet::WsIoPacket,
     },
 };
@@ -154,14 +155,14 @@ impl WsIoServerNamespaceBroadcastOperator {
     ///
     /// # Errors
     ///
-    /// Fails if the namespace is not running, encoding fails, or the transformed packet exceeds
-    /// `max_outgoing_message_size`.
+    /// Fails if the event name is empty, the namespace is not running, encoding fails,
+    /// or the transformed packet exceeds `max_outgoing_message_size`.
     pub async fn emit<D: Serialize>(self, event: impl AsRef<str>, data: Option<&D>) -> WsIoResult<()> {
+        let event = event.as_ref();
+        validate_event_name(event)?;
         if !self.namespace.is_running() {
             return Err(WsIoError::invalid_state("emit", format_args!("not running")));
         }
-
-        let event = event.as_ref();
 
         #[cfg(feature = "tracing")]
         tracing::trace!(
@@ -171,14 +172,8 @@ impl WsIoServerNamespaceBroadcastOperator {
             "broadcasting event to namespace targets"
         );
 
-        let message = self
-            .namespace
-            .encode_packet_to_message(&WsIoPacket::new_event(
-                event,
-                data.map(|data| self.namespace.config.settings.packet_codec.encode_data(data))
-                    .transpose()?,
-            ))
-            .await?;
+        let packet = WsIoPacket::from_event_data(event, data, &self.namespace.config.settings.packet_codec)?;
+        let message = self.namespace.encode_packet_to_message(&packet).await?;
 
         let mut full_targets = Vec::new();
         self.for_each_target(|connection| {
@@ -255,6 +250,46 @@ mod tests {
         let mut target_connection_ids = RoaringTreemap::new();
         operator.for_each_target(|connection| assert!(target_connection_ids.insert(connection.id())));
         target_connection_ids
+    }
+
+    #[tokio::test]
+    async fn empty_event_names_fail_before_encoding_or_delivery() {
+        struct UnexpectedPayload;
+
+        impl Serialize for UnexpectedPayload {
+            fn serialize<S: serde::Serializer>(&self, _: S) -> anyhow::Result<S::Ok, S::Error> {
+                panic!("empty event name reached payload serialization")
+            }
+        }
+
+        let server = WsIoServer::builder().build().unwrap();
+        let data = Some(&UnexpectedPayload);
+        assert!(matches!(server.emit("", data).await, Err(WsIoError::EmptyEventName)));
+
+        let namespace = server.new_namespace_builder("/test").register().unwrap();
+        let (connection, mut messages) = ready_connection(&namespace).await;
+        connection.join(["room"]);
+        let assert_empty_name_errors = async || {
+            for result in [
+                server.emit("", data).await,
+                namespace.emit("", data).await,
+                namespace.to(["room"]).emit("", data).await,
+                connection.emit("", data).await,
+            ] {
+                assert!(matches!(result, Err(WsIoError::EmptyEventName)));
+            }
+        };
+
+        assert_empty_name_errors().await;
+
+        assert!(matches!(
+            messages.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+
+        connection.cleanup().await;
+        server.shutdown().await;
+        assert_empty_name_errors().await;
     }
 
     #[tokio::test]

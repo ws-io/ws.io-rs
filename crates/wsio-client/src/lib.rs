@@ -80,7 +80,8 @@ impl WsIoClient {
 
     /// Encodes and queues an event; success is not a delivery acknowledgement.
     ///
-    /// The transformed packet must fit [`WsIoClientBuilder::max_outgoing_message_size`].
+    /// The event name must be nonempty. The transformed packet must fit
+    /// [`WsIoClientBuilder::max_outgoing_message_size`].
     /// Queued events survive automatic reconnects; disconnecting discards them and cancels
     /// pending encoding and queue waits.
     pub async fn emit<D: Serialize>(&self, event: impl AsRef<str>, data: Option<&D>) -> WsIoResult<()> {
@@ -101,6 +102,11 @@ impl WsIoClient {
         self.0.off_by_handler_id(event.as_ref(), handler_id);
     }
 
+    /// Registers an event handler and returns its ID.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `event` is empty or already has a handler with a different payload type.
     #[inline]
     pub fn on<H, Fut, D>(&self, event: impl AsRef<str>, handler: H) -> u32
     where

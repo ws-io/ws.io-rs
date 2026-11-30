@@ -613,19 +613,12 @@ impl WsIoServerConnection {
     ///
     /// # Errors
     ///
-    /// Fails if encoding fails, the transformed packet exceeds `max_outgoing_message_size`, or the
-    /// connection is not ready.
+    /// Fails if the event name is empty, encoding fails, the connection is not ready,
+    /// or the transformed packet exceeds `max_outgoing_message_size`.
     pub async fn emit<D: Serialize>(&self, event: impl AsRef<str>, data: Option<&D>) -> WsIoResult<()> {
-        self.emit_event_message(
-            self.namespace
-                .encode_packet_to_message(&WsIoPacket::new_event(
-                    event.as_ref(),
-                    data.map(|data| self.namespace.config.settings.packet_codec.encode_data(data))
-                        .transpose()?,
-                ))
-                .await?,
-        )
-        .await
+        let packet = WsIoPacket::from_event_data(event.as_ref(), data, &self.namespace.config.settings.packet_codec)?;
+        self.emit_event_message(self.namespace.encode_packet_to_message(&packet).await?)
+            .await
     }
 
     #[inline]
@@ -707,6 +700,11 @@ impl WsIoServerConnection {
         self.event_registry.off_by_handler_id(event.as_ref(), handler_id);
     }
 
+    /// Registers an event handler and returns its ID.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `event` is empty or already has a handler with a different payload type.
     #[inline]
     pub fn on<H, Fut, D>(&self, event: impl AsRef<str>, handler: H) -> u32
     where
