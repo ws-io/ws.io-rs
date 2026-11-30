@@ -41,6 +41,7 @@ use crate::{
 /// concurrently for different connections, with no ordering across connections. A timeout
 /// drops unfinished callback work without rolling back completed side effects.
 #[derive(Debug)]
+#[must_use]
 pub struct WsIoServerNamespaceBuilder {
     config: WsIoServerNamespaceConfig,
     runtime: Arc<WsIoServerRuntime>,
@@ -51,6 +52,7 @@ impl WsIoServerNamespaceBuilder {
         Self {
             config: WsIoServerNamespaceConfig {
                 broadcast_concurrency_limit: runtime.config.broadcast_concurrency_limit,
+                broadcast_send_timeout: runtime.config.broadcast_send_timeout,
                 channel_capacity: runtime.config.channel_capacity,
                 connection_idle_timeout: runtime.config.connection_idle_timeout,
                 disconnect_timeout: runtime.config.disconnect_timeout,
@@ -79,6 +81,11 @@ impl WsIoServerNamespaceBuilder {
 
     pub fn broadcast_concurrency_limit(mut self, broadcast_concurrency_limit: usize) -> Self {
         self.config.broadcast_concurrency_limit = broadcast_concurrency_limit;
+        self
+    }
+
+    pub fn broadcast_send_timeout(mut self, duration: Duration) -> Self {
+        self.config.broadcast_send_timeout = duration;
         self
     }
 

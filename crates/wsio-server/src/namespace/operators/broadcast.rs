@@ -8,7 +8,10 @@ use roaring::RoaringTreemap;
 use serde::Serialize;
 use tokio::{
     sync::mpsc::error::TrySendError,
-    time::Instant,
+    time::{
+        Instant,
+        timeout,
+    },
 };
 
 use super::super::WsIoServerNamespace;
@@ -114,7 +117,7 @@ impl WsIoServerNamespaceBroadcastOperator {
     /// [`WsIoServerConnection::disconnect`] does; encoding and queueing share one `disconnect_timeout`.
     ///
     /// Targets are still closed if encoding fails or exceeds `disconnect_timeout`.
-    pub async fn disconnect(self) -> WsIoResult<()> {
+    pub async fn disconnect(self) {
         #[cfg(feature = "tracing")]
         tracing::debug!(
             namespace = self.namespace.path(),
@@ -124,7 +127,7 @@ impl WsIoServerNamespaceBroadcastOperator {
         let mut targets = Vec::new();
         self.for_each_target(|connection| targets.push(Arc::clone(connection)));
         if targets.is_empty() {
-            return Ok(());
+            return;
         }
 
         let config = &self.namespace.config;
@@ -139,7 +142,7 @@ impl WsIoServerNamespaceBroadcastOperator {
                 connection.close();
             }
 
-            return Ok(());
+            return;
         };
 
         iter(targets)
@@ -148,14 +151,13 @@ impl WsIoServerNamespaceBroadcastOperator {
                 async move { connection.disconnect_with_message(message, deadline).await }
             })
             .await;
-
-        Ok(())
     }
 
     /// Encodes and queues an event without waiting for peer receipt.
     ///
     /// The transformed packet must fit the configured outgoing message limit.
-    /// Success is not a delivery acknowledgement; disconnected broadcast targets may be skipped.
+    /// Success is not a delivery acknowledgement; disconnected broadcast targets may be skipped, and
+    /// targets whose queue stays full past `broadcast_send_timeout` are closed.
     pub async fn emit<D: Serialize>(self, event: impl AsRef<str>, data: Option<&D>) -> WsIoResult<()> {
         if !self.namespace.is_running() {
             return Err(WsIoError::invalid_state("emit", format_args!("not running")));
@@ -188,11 +190,23 @@ impl WsIoServerNamespaceBroadcastOperator {
         });
 
         if !full_targets.is_empty() {
+            let send_timeout = self.namespace.config.broadcast_send_timeout;
             iter(full_targets)
                 .for_each_concurrent(
                     self.namespace.config.broadcast_concurrency_limit,
                     async |(connection, message)| {
-                        let _ = connection.emit_event_message(message).await;
+                        if timeout(send_timeout, connection.emit_event_message(message))
+                            .await
+                            .is_err()
+                        {
+                            #[cfg(feature = "tracing")]
+                            tracing::debug!(
+                                connection_id = connection.id(),
+                                "closing broadcast target whose outgoing queue stayed full"
+                            );
+
+                            connection.close();
+                        }
                     },
                 )
                 .await;
@@ -221,6 +235,8 @@ impl WsIoServerNamespaceBroadcastOperator {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use futures_util::poll;
     use tokio::time::timeout;
     use tokio_tungstenite::tungstenite::Message;
@@ -352,6 +368,26 @@ mod tests {
             Some("second")
         );
         assert!(messages.try_recv().is_err());
+        connection.cleanup().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn emit_closes_targets_whose_queue_stays_full() {
+        let server = WsIoServer::builder()
+            .channel_capacity(1)
+            .broadcast_send_timeout(Duration::from_secs(1))
+            .build()
+            .unwrap();
+
+        let namespace = server.new_namespace_builder("/test").register().unwrap();
+        let (connection, _messages) = ready_connection(&namespace).await;
+        namespace.emit::<()>("fills the queue", None).await.unwrap();
+        timeout(TEST_TIMEOUT, namespace.emit::<()>("times out", None))
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert!(!connection.is_ready());
         connection.cleanup().await;
     }
 }

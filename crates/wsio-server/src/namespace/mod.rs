@@ -40,7 +40,7 @@ use tokio_util::{
     task::TaskTracker,
 };
 
-pub(crate) mod builder;
+pub mod builder;
 mod config;
 pub mod operators;
 
@@ -432,10 +432,10 @@ impl WsIoServerNamespace {
         self.connections.len()
     }
 
-    pub async fn disconnect_all(self: &Arc<Self>) -> WsIoResult<()> {
+    pub async fn disconnect_all(self: &Arc<Self>) {
         WsIoServerNamespaceBroadcastOperator::new(Arc::clone(self))
             .disconnect()
-            .await
+            .await;
     }
 
     pub async fn emit<D: Serialize>(self: &Arc<Self>, event: impl AsRef<str>, data: Option<&D>) -> WsIoResult<()> {

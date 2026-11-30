@@ -47,6 +47,7 @@ type InitResponseHandler = Box<
 #[derive(Debug)]
 pub(crate) struct WsIoServerNamespaceConfig {
     pub(crate) broadcast_concurrency_limit: usize,
+    pub(crate) broadcast_send_timeout: Duration,
     pub(crate) channel_capacity: usize,
     pub(super) connection_idle_timeout: Option<Duration>,
     pub(crate) disconnect_timeout: Duration,

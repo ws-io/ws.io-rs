@@ -47,7 +47,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
 
 #[cfg(feature = "connection-extensions")]
-mod extensions;
+pub mod extensions;
 
 #[cfg(feature = "connection-extensions")]
 use self::extensions::ConnectionExtensions;

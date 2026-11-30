@@ -38,6 +38,7 @@ impl WsIoServerBuilder {
         Self {
             config: WsIoServerConfig {
                 broadcast_concurrency_limit: 512,
+                broadcast_send_timeout: Duration::from_secs(5),
                 channel_capacity: DEFAULT_CHANNEL_CAPACITY,
                 connection_idle_timeout: Some(Duration::from_secs(90)),
                 disconnect_timeout: Duration::from_secs(5),
@@ -61,6 +62,13 @@ impl WsIoServerBuilder {
     /// Sets the maximum number of concurrent sends per broadcast; `0` means unlimited.
     pub fn broadcast_concurrency_limit(mut self, broadcast_concurrency_limit: usize) -> Self {
         self.config.broadcast_concurrency_limit = broadcast_concurrency_limit;
+        self
+    }
+
+    /// Sets how long a broadcast waits for a target whose outgoing queue is full; targets still full
+    /// after it are closed so one peer that stops reading cannot stall every broadcast.
+    pub fn broadcast_send_timeout(mut self, duration: Duration) -> Self {
+        self.config.broadcast_send_timeout = duration;
         self
     }
 

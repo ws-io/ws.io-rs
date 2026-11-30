@@ -10,6 +10,7 @@ use crate::core::packet::{
 #[derive(Debug)]
 pub(crate) struct WsIoServerConfig {
     pub(crate) broadcast_concurrency_limit: usize,
+    pub(crate) broadcast_send_timeout: Duration,
     pub(crate) channel_capacity: usize,
     pub(crate) connection_idle_timeout: Option<Duration>,
     pub(crate) disconnect_timeout: Duration,
