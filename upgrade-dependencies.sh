@@ -7,9 +7,7 @@ cd "${SCRIPT_DIR}"
 
 [[ " $@ " =~ ' -c ' ]] && rm -rf ./Cargo.lock ./target
 
-# cargo upgrade ignores registry.global-min-publish-age until cargo-edit can read Cargo's config (expected after
-# Cargo 1.102), so pick for each crates.io dependency the newest version that is old enough and pass it explicitly.
-# Once cargo-edit honors the setting, go back to plain `cargo upgrade -i allow`.
+# cargo upgrade ignores registry.global-min-publish-age, so pass the newest eligible version of each dependency.
 min_publish_age="$(cargo -Zunstable-options config get --format json-value registry.global-min-publish-age 2>/dev/null || true)"
 upgrade_args_text="$(
     cargo metadata --no-deps --format-version 1 | python3 -I -c '
@@ -18,8 +16,13 @@ import re
 import sys
 import tomllib
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from itertools import chain
+from time import monotonic, sleep
+from urllib.parse import urlencode
 
+BATCH_SIZE = 100
 UNITS = {"second": 1, "minute": 60, "hour": 3600, "day": 86400, "week": 604800, "month": 2629800}
 
 def parse_age(text):
@@ -39,6 +42,35 @@ def index_path(name):
 
 def version_key(version):
     return tuple(int(part) for part in version.split("+")[0].split("."))
+
+def fetch(url):
+    request = urllib.request.Request(url, headers={"User-Agent": "ws.io-rs dependency updater (https://github.com/ws-io/ws.io-rs)"})
+    return urllib.request.urlopen(request, timeout=30)
+
+def registry_versions(name, summary):
+    if summary and "max_stable_version" in summary:
+        latest = summary["max_stable_version"]
+        if latest is None:
+            return
+        # The last crate update bounds the publish time of every version.
+        if latest in locked.get(name, ()) or datetime.fromisoformat(summary["updated_at"]) <= cutoff:
+            yield latest
+            return
+
+    with fetch(f"https://index.crates.io/{index_path(name.lower())}") as response:
+        for line in response:
+            if not line.strip():
+                continue
+            entry = json.loads(line)
+            version = entry["vers"]
+            if entry.get("yanked") or "-" in version.split("+")[0]:
+                continue
+            if not entry.get("pubtime") or datetime.fromisoformat(entry["pubtime"]) <= cutoff:
+                yield version
+
+def newest_version(name, summary):
+    candidates = chain(registry_versions(name, summary), locked.get(name, ()))
+    return max(candidates, key=version_key, default=None)
 
 cutoff = datetime.now(timezone.utc) - parse_age(sys.argv[1])
 metadata = json.load(sys.stdin)
@@ -62,21 +94,25 @@ for package in metadata["packages"]:
         floor = version_key(re.sub(r"^[\^~>= ]+", "", requirement).split(",")[0].strip().rstrip(".*") or "0")
         requirements[dependency["name"]] = max(floor, requirements.get(dependency["name"], ()))
 
-for name, floor in sorted(requirements.items()):
-    request = urllib.request.Request(f"https://index.crates.io/{index_path(name.lower())}", headers={"User-Agent": "upgrade-dependencies"})
-    with urllib.request.urlopen(request, timeout=30) as response:
-        entries = [json.loads(line) for line in response.read().decode().splitlines() if line]
-    candidates = [
-        entry["vers"]
-        for entry in entries
-        if not entry.get("yanked") and "-" not in entry["vers"].split("+")[0]
-        # Versions without pubtime are not held back by Cargo either.
-        and (not entry.get("pubtime") or datetime.fromisoformat(entry["pubtime"].replace("Z", "+00:00")) <= cutoff)
-    ] + locked.get(name, [])
-    newest = max(candidates, key=version_key, default=None)
-    # Never lower a requirement that already points at a version newer than the cutoff.
-    if newest and version_key(newest) >= floor:
-        print(f"--package={name}@{newest}")
+names = sorted(requirements)
+next_batch_at = 0
+for offset in range(0, len(names), BATCH_SIZE):
+    batch = names[offset:offset + BATCH_SIZE]
+    query = urlencode({"ids[]": batch, "per_page": BATCH_SIZE}, doseq=True)
+    # crates.io limits its API to one request per second.
+    if (delay := next_batch_at - monotonic()) > 0:
+        sleep(delay)
+    next_batch_at = monotonic() + 1
+    try:
+        with fetch(f"https://crates.io/api/v1/crates?{query}") as response:
+            summaries = {crate["name"]: crate for crate in json.load(response)["crates"]}
+    except OSError:
+        summaries = {}
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        versions = workers.map(newest_version, batch, map(summaries.get, batch))
+        for name, newest in zip(batch, versions):
+            if newest and version_key(newest) >= requirements[name]:
+                print(f"--package={name}@{newest}")
 ' "${min_publish_age}" ./Cargo.lock
 )"
 
