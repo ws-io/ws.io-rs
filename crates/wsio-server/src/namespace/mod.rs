@@ -733,6 +733,7 @@ mod tests {
             next_packet_type(&mut client).await,
             WsIoPacketType::Disconnect
         ));
+
         let close = timeout(TEST_TIMEOUT, client.next()).await.unwrap().unwrap().unwrap();
         assert!(matches!(close, Message::Close(_)), "{close:?}");
 

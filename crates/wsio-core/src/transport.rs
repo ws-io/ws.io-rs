@@ -133,7 +133,7 @@ async fn write_until_closed<W>(
     message_rx: &mut tokio::sync::mpsc::Receiver<Message>,
     writer: &mut W,
     close: &CancellationToken,
-) -> Result<(), W::Error>
+) -> anyhow::Result<(), W::Error>
 where
     W: Sink<Message> + Unpin,
 {
@@ -414,6 +414,7 @@ mod tests {
             Vec::<Message>::new(),
             close.clone(),
         ));
+
         assert!(close.is_cancelled());
     }
 
