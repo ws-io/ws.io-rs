@@ -54,14 +54,13 @@ impl ConnectionExtensions {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
 
     use super::*;
 
     /// Records whether the extensions lock was free when this value was dropped.
     struct LockProbe {
         extensions: Arc<ConnectionExtensions>,
-        unlocked_on_drop: Arc<Mutex<Vec<bool>>>,
+        unlocked_on_drop: Arc<std::sync::Mutex<Vec<bool>>>,
     }
 
     impl Drop for LockProbe {
@@ -74,7 +73,7 @@ mod tests {
     #[test]
     fn displaced_values_drop_after_the_lock_is_released() {
         let extensions = Arc::new(ConnectionExtensions::new());
-        let unlocked_on_drop = Arc::new(Mutex::new(Vec::new()));
+        let unlocked_on_drop = Arc::new(std::sync::Mutex::new(Vec::new()));
         let probe = || LockProbe {
             extensions: Arc::clone(&extensions),
             unlocked_on_drop: Arc::clone(&unlocked_on_drop),
