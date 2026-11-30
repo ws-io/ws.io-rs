@@ -295,14 +295,19 @@ impl WsIoClientRuntime {
 
         let (ws_stream_writer, mut ws_stream_reader) = ws_stream.split();
         let session_clone = Arc::clone(&session);
-        let mut read_ws_stream_task = tokio::task::spawn(async move {
+        // Created before spawning so the guard fires even if the task panics or never starts.
+        let cancel_on_read_exit = session.cancel_token().drop_guard();
+        let read_ws_stream_task = tokio::task::spawn(async move {
+            let _cancel_on_read_exit = cancel_on_read_exit;
             while let Some(message) = ws_stream_reader.next().await {
                 if match message {
                     Ok(Message::Binary(bytes)) => session_clone.handle_incoming_packet(bytes).await,
+                    // Keep reading: the next read flushes tungstenite's Close reply, and the stream
+                    // ends once the handshake completes.
                     Ok(Message::Close(_)) => {
                         #[cfg(feature = "tracing")]
                         tracing::debug!("WebSocket read task received close frame");
-                        break;
+                        Ok(())
                     },
                     Err(_err) => {
                         #[cfg(feature = "tracing")]
@@ -323,42 +328,27 @@ impl WsIoClientRuntime {
             }
         });
 
-        let mut write_ws_stream_task = tokio::task::spawn(write_websocket_messages(message_rx, ws_stream_writer));
+        let write_ws_stream_task = tokio::task::spawn(write_websocket_messages(
+            message_rx,
+            ws_stream_writer,
+            session.cancel_token(),
+        ));
 
-        // Session cancellation ends this transport without stopping the reconnect loop.
+        // Session cancellation ends this transport without stopping the reconnect loop; either
+        // transport task ending also cancels the session.
         let session_cancel_token = session.cancel_token();
-        let shutdown_requested = async {
-            select! {
-                () = cancel_token.cancelled() => {},
-                () = session_cancel_token.cancelled() => {},
-            }
-        };
-
         select! {
-            () = shutdown_requested => {
-                #[cfg(feature = "tracing")]
-                tracing::debug!("client connection cancellation requested");
-                session.close();
-                shutdown_websocket_stream_tasks(
-                    read_ws_stream_task,
-                    write_ws_stream_task,
-                    self.config.disconnect_timeout,
-                )
-                .await;
-            }
-            _ = &mut read_ws_stream_task => {
-                #[cfg(feature = "tracing")]
-                tracing::debug!("client read task finished; aborting write task");
-                write_ws_stream_task.abort();
-                let _ = write_ws_stream_task.await;
-            },
-            _ = &mut write_ws_stream_task => {
-                #[cfg(feature = "tracing")]
-                tracing::debug!("client write task finished; aborting read task");
-                read_ws_stream_task.abort();
-                let _ = read_ws_stream_task.await;
-            },
+            () = cancel_token.cancelled() => {},
+            () = session_cancel_token.cancelled() => {},
         }
+
+        session.close();
+        shutdown_websocket_stream_tasks(
+            read_ws_stream_task,
+            write_ws_stream_task,
+            self.config.disconnect_timeout,
+        )
+        .await;
 
         self.session.store(None);
         session.cleanup().await;
@@ -557,6 +547,39 @@ mod tests {
             .request_modifier(|_| pending());
 
         configure(builder).build().unwrap()
+    }
+
+    #[tokio::test]
+    async fn server_initiated_close_gets_a_close_reply() {
+        use futures_util::SinkExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let client = WsIoClient::builder(format!("ws://{address}/test"))
+            .unwrap()
+            .disconnect_timeout(Duration::from_secs(60))
+            .reconnect_delay(Duration::from_secs(60))
+            .build()
+            .unwrap();
+
+        timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
+        let (stream, _) = timeout(TEST_TIMEOUT, listener.accept()).await.unwrap().unwrap();
+        let mut server = timeout(TEST_TIMEOUT, tokio_tungstenite::accept_async(stream))
+            .await
+            .unwrap()
+            .unwrap();
+
+        timeout(TEST_TIMEOUT, server.send(Message::Close(None)))
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Well before the 60-second grace period, so the client replied instead of timing out.
+        let reply = timeout(TEST_TIMEOUT, server.next()).await.unwrap().unwrap().unwrap();
+        assert!(matches!(reply, Message::Close(_)), "{reply:?}");
+        drop(server);
+        drop(listener);
+        timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
     }
 
     #[tokio::test]

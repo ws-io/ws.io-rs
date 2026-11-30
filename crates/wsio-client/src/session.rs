@@ -235,11 +235,8 @@ impl WsIoClientSession {
         #[cfg(feature = "tracing")]
         tracing::debug!(state = ?_previous, "closing client session");
 
-        // Revoke event dispatch and managed tasks before waiting for transport shutdown.
+        // Revokes event dispatch and managed tasks; the write task then flushes the queue and sends Close.
         self.cancel_token.cancel();
-
-        // A full queue skips the close frame; transport shutdown can then wait up to disconnect_timeout.
-        let _ = self.message_tx.try_send(Message::Close(None));
     }
 
     async fn send_message(&self, message: Message) -> WsIoResult<()> {

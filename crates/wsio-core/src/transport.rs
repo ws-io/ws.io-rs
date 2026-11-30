@@ -16,6 +16,7 @@ use tokio::{
     },
     time::timeout,
 };
+use tokio_util::sync::CancellationToken;
 use tungstenite::{
     Message,
     protocol::WebSocketConfig,
@@ -35,11 +36,6 @@ use crate::{
 
 /// Bounds how long a flush can be deferred while more messages are already queued.
 const WRITE_BATCH_SIZE: usize = 64;
-
-enum CompletedWebSocketTask {
-    Read,
-    Write,
-}
 
 const DEFAULT_BUFFER_SIZE: usize = 8 * 1024;
 
@@ -95,85 +91,121 @@ pub async fn encode_packet_to_message(
     Ok(Message::Binary(bytes))
 }
 
-/// Writes queued messages until the channel closes, a write fails, or a Close frame is sent.
+/// Writes queued messages until `close` is cancelled, then ends the WebSocket with a Close frame.
 ///
 /// Messages already queued are fed without flushing, up to a batch, and flushed once, which saves a
 /// write per message under load. Feeding without flushing is safe: tungstenite writes its buffer out
 /// once it exceeds `write_buffer_size`, and a blocked write makes the next `poll_ready` drain it, so
 /// each feed starts with at most `write_buffer_size` buffered bytes, which
 /// [`validate_transport_config`] leaves room for. Messages are taken one at a time, so a slow socket
-/// keeps the channel full and backpressure reaches producers as without batching. Messages queued
-/// behind a Close frame are discarded.
-pub async fn write_websocket_messages<W>(mut message_rx: tokio::sync::mpsc::Receiver<Message>, mut writer: W)
+/// keeps the channel full and backpressure reaches producers as without batching.
+///
+/// On cancellation the channel stops accepting messages, everything already queued is written, and
+/// the Close frame follows, so closing never competes with producers for queue capacity. Every exit,
+/// including a failed write, closes the sink so tungstenite can still flush a pending reply to the
+/// peer's Close. `close` is cancelled when the returned future completes or is dropped, even before
+/// its first poll, so the owner always learns that the transport is ending.
+pub fn write_websocket_messages<W>(
+    mut message_rx: tokio::sync::mpsc::Receiver<Message>,
+    mut writer: W,
+    close: CancellationToken,
+) -> impl Future<Output = ()>
 where
     W: Sink<Message> + Unpin,
 {
-    while let Some(first) = message_rx.recv().await {
+    let cancel_on_exit = close.clone().drop_guard();
+    async move {
+        let _cancel_on_exit = cancel_on_exit;
+        if write_until_closed(&mut message_rx, &mut writer, &close).await.is_err() {
+            #[cfg(feature = "tracing")]
+            tracing::debug!("WebSocket write task failed to send message");
+        }
+
+        // Signal before closing the sink: on an unwritable socket `close` blocks, and only the
+        // owner's shutdown timeout can then end it.
+        close.cancel();
+        message_rx.close();
+        let _ = writer.close().await;
+    }
+}
+
+async fn write_until_closed<W>(
+    message_rx: &mut tokio::sync::mpsc::Receiver<Message>,
+    writer: &mut W,
+    close: &CancellationToken,
+) -> Result<(), W::Error>
+where
+    W: Sink<Message> + Unpin,
+{
+    loop {
+        let first = select! {
+            biased;
+            () = close.cancelled() => break,
+            message = message_rx.recv() => match message {
+                Some(message) => message,
+                None => break,
+            },
+        };
+
         // `take` bounds how many messages leave the channel, so nothing is dequeued past the batch.
         let batch = iter::once(first)
             .chain(iter::from_fn(|| message_rx.try_recv().ok()))
             .take(WRITE_BATCH_SIZE);
 
         for message in batch {
-            let is_close = matches!(message, Message::Close(_));
-            if writer.feed(message).await.is_err() {
-                #[cfg(feature = "tracing")]
-                tracing::debug!("WebSocket write task failed to send message");
-                return;
-            }
-
-            if is_close {
-                #[cfg(feature = "tracing")]
-                tracing::debug!("WebSocket write task sent close frame");
-                let _ = writer.close().await;
-                return;
-            }
+            writer.feed(message).await?;
         }
 
-        if writer.flush().await.is_err() {
-            #[cfg(feature = "tracing")]
-            tracing::debug!("WebSocket write task failed to flush messages");
-            return;
-        }
+        writer.flush().await?;
     }
+
+    message_rx.close();
+    while let Some(message) = message_rx.recv().await {
+        writer.feed(message).await?;
+    }
+
+    #[cfg(feature = "tracing")]
+    tracing::debug!("WebSocket write task sending close frame");
+    writer.feed(Message::Close(None)).await
 }
 
-/// Waits for either transport task to finish, then aborts and joins the other.
-/// If neither finishes within `shutdown_timeout`, aborts and joins both.
+/// Completes the close handshake within one `shutdown_timeout`, then aborts and joins what is left.
+///
+/// The write task ends after sending Close; the read task then ends on the peer's Close reply or
+/// end of stream, and keeps driving tungstenite so its own queued replies are flushed. A peer that
+/// stops reading or never replies is bounded by the timeout.
 pub async fn shutdown_websocket_stream_tasks(
     mut read_task: tokio::task::JoinHandle<()>,
     mut write_task: tokio::task::JoinHandle<()>,
     shutdown_timeout: Duration,
 ) {
+    // Tracks completion so a handle that already returned is never polled again.
+    let mut write_done = false;
+    let mut read_done = false;
     let graceful_shutdown = timeout(shutdown_timeout, async {
-        select! {
-            _ = &mut read_task => CompletedWebSocketTask::Read,
-            _ = &mut write_task => CompletedWebSocketTask::Write,
-        }
+        let _ = (&mut write_task).await;
+        write_done = true;
+        let _ = (&mut read_task).await;
+        read_done = true;
     })
     .await;
 
-    match graceful_shutdown {
-        Ok(CompletedWebSocketTask::Read) => {
-            write_task.abort();
-            let _ = write_task.await;
-        },
-        Ok(CompletedWebSocketTask::Write) => {
-            read_task.abort();
-            let _ = read_task.await;
-        },
-        Err(_) => {
-            #[cfg(feature = "tracing")]
-            tracing::warn!(
-                timeout_ms = u64::try_from(shutdown_timeout.as_millis()).unwrap_or(u64::MAX),
-                "graceful WebSocket shutdown timed out; aborting tasks"
-            );
+    if graceful_shutdown.is_err() {
+        #[cfg(feature = "tracing")]
+        tracing::warn!(
+            timeout_ms = u64::try_from(shutdown_timeout.as_millis()).unwrap_or(u64::MAX),
+            "graceful WebSocket shutdown timed out; aborting tasks"
+        );
+    }
 
-            read_task.abort();
-            write_task.abort();
-            let _ = read_task.await;
-            let _ = write_task.await;
-        },
+    if !write_done {
+        write_task.abort();
+        let _ = write_task.await;
+    }
+
+    if !read_done {
+        read_task.abort();
+        let _ = read_task.await;
     }
 }
 
@@ -275,34 +307,82 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn writer_delivers_every_message_across_batches_and_stops_at_close() {
-        let binary = |index: u8| Message::Binary(Bytes::from(vec![index]));
-        for close_at in [None, Some(WRITE_BATCH_SIZE)] {
-            let (message_tx, message_rx) = tokio::sync::mpsc::channel(WRITE_BATCH_SIZE * 2);
-            let total = u8::try_from(WRITE_BATCH_SIZE + 2).unwrap();
-            for index in 0..total {
-                let message = if close_at == Some(usize::from(index)) {
-                    Message::Close(None)
-                } else {
-                    binary(index)
-                };
+    async fn writer_drains_the_queue_before_close_and_always_signals_its_end() {
+        #[derive(Debug, Clone, Copy)]
+        enum Ending {
+            CloseRequested,
+            ChannelClosed,
+            WriteFailed,
+        }
 
-                message_tx.send(message).await.unwrap();
+        let binary = |index: u8| Message::Binary(Bytes::from(vec![index]));
+        // More than one batch, so the normal path flushes more than once.
+        let total = u8::try_from(WRITE_BATCH_SIZE + 2).unwrap();
+        for ending in [Ending::CloseRequested, Ending::ChannelClosed, Ending::WriteFailed] {
+            // A full queue must not keep the Close frame out.
+            let (message_tx, message_rx) = tokio::sync::mpsc::channel(usize::from(total));
+            for index in 0..total {
+                message_tx.send(binary(index)).await.unwrap();
             }
 
-            drop(message_tx);
-            let mut written = Vec::new();
-            write_websocket_messages(message_rx, &mut written).await;
-            let expected: Vec<_> = match close_at {
-                None => (0..total).map(binary).collect(),
-                Some(close_at) => (0..total)
-                    .take(close_at)
-                    .map(binary)
-                    .chain(iter::once(Message::Close(None)))
-                    .collect(),
+            let (sink_tx, mut sink_rx) = tokio::sync::mpsc::channel(usize::from(total) + 1);
+            let mut sink = tokio_util::sync::PollSender::new(sink_tx);
+            let close = CancellationToken::new();
+            // Already waiting on the full queue when the writer closes it.
+            let mut blocked_send = Box::pin({
+                let message_tx = message_tx.clone();
+                async move { message_tx.send(binary(0)).await }
+            });
+
+            assert!(futures_util::poll!(&mut blocked_send).is_pending());
+            let blocked_send = match ending {
+                Ending::CloseRequested => {
+                    close.cancel();
+                    Some(blocked_send)
+                },
+                Ending::ChannelClosed => {
+                    drop(blocked_send);
+                    None
+                },
+                Ending::WriteFailed => {
+                    drop(blocked_send);
+                    sink_rx.close();
+                    None
+                },
             };
 
-            assert_eq!(written, expected, "close at {close_at:?}");
+            if blocked_send.is_none() {
+                drop(message_tx);
+            }
+
+            timeout(
+                TEST_TIMEOUT,
+                write_websocket_messages(message_rx, &mut sink, close.clone()),
+            )
+            .await
+            .unwrap();
+
+            assert!(close.is_cancelled(), "{ending:?}: the owner observes the writer ending");
+            let mut written = Vec::new();
+            while let Ok(message) = sink_rx.try_recv() {
+                written.push(message);
+            }
+
+            let expected: Vec<_> = match ending {
+                Ending::CloseRequested | Ending::ChannelClosed => {
+                    (0..total).map(binary).chain(iter::once(Message::Close(None))).collect()
+                },
+                Ending::WriteFailed => Vec::new(),
+            };
+
+            assert_eq!(written, expected, "{ending:?}");
+            assert!(sink.is_closed(), "{ending:?}: every exit closes the sink");
+            if let Some(blocked_send) = blocked_send {
+                assert!(
+                    blocked_send.await.is_err(),
+                    "closing the queue releases waiting senders"
+                );
+            }
         }
     }
 
@@ -325,47 +405,47 @@ mod tests {
         (task, alive_rx)
     }
 
-    #[tokio::test]
-    async fn completion_of_either_side_aborts_and_joins_the_other() {
-        for read_finishes in [false, true] {
-            let (parked, mut alive) = spawn_parked_task().await;
-            let completed = tokio::task::spawn(async {});
-            let (read, write) = if read_finishes {
-                (completed, parked)
-            } else {
-                (parked, completed)
-            };
-
-            timeout(
-                TEST_TIMEOUT,
-                shutdown_websocket_stream_tasks(read, write, Duration::from_secs(30)),
-            )
-            .await
-            .unwrap();
-
-            assert_eq!(
-                alive.try_recv(),
-                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
-            );
-        }
+    #[test]
+    fn dropping_the_writer_before_its_first_poll_still_signals_the_owner() {
+        let (_message_tx, message_rx) = tokio::sync::mpsc::channel(1);
+        let close = CancellationToken::new();
+        drop(write_websocket_messages(
+            message_rx,
+            Vec::<Message>::new(),
+            close.clone(),
+        ));
+        assert!(close.is_cancelled());
     }
 
     #[tokio::test(start_paused = true)]
-    async fn grace_timeout_aborts_and_joins_both_sides() {
-        let (read, mut read_alive) = spawn_parked_task().await;
-        let (write, mut write_alive) = spawn_parked_task().await;
+    async fn shutdown_waits_for_the_close_handshake_within_one_deadline() {
+        let shutdown_timeout = Duration::from_secs(5);
+        let finished = || tokio::task::spawn(async {});
+        // Read replies after the write: the handshake completes before the deadline.
         let start = tokio::time::Instant::now();
-        shutdown_websocket_stream_tasks(read, write, Duration::from_secs(5)).await;
-        assert_eq!(start.elapsed(), Duration::from_secs(5));
-        assert_eq!(
-            read_alive.try_recv(),
-            Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
-        );
+        shutdown_websocket_stream_tasks(finished(), finished(), shutdown_timeout).await;
+        assert_eq!(start.elapsed(), Duration::ZERO);
 
-        assert_eq!(
-            write_alive.try_recv(),
-            Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
-        );
+        // A silent peer or a stuck writer is aborted at the shared deadline.
+        for write_finishes in [false, true] {
+            let (read, mut read_alive) = spawn_parked_task().await;
+            let (write, mut write_alive) = if write_finishes {
+                (finished(), tokio::sync::mpsc::unbounded_channel().1)
+            } else {
+                spawn_parked_task().await
+            };
+
+            let start = tokio::time::Instant::now();
+            shutdown_websocket_stream_tasks(read, write, shutdown_timeout).await;
+            assert_eq!(start.elapsed(), shutdown_timeout, "write finishes: {write_finishes}");
+            for alive in [&mut read_alive, &mut write_alive] {
+                assert_eq!(
+                    alive.try_recv(),
+                    Err(tokio::sync::mpsc::error::TryRecvError::Disconnected),
+                    "write finishes: {write_finishes}"
+                );
+            }
+        }
     }
 
     #[tokio::test]

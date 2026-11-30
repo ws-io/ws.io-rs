@@ -589,11 +589,8 @@ impl WsIoServerConnection {
         #[cfg(feature = "tracing")]
         tracing::debug!(connection_id = self.id, state = ?_previous, "closing server connection");
 
-        // Revoke event dispatch and managed tasks before waiting for transport shutdown.
+        // Revokes event dispatch and managed tasks; the write task then flushes the queue and sends Close.
         self.cancel_token.cancel();
-
-        // Best effort: if the queue is full, cancellation still ends the transport after the grace period.
-        let _ = self.message_tx.try_send(Message::Close(None));
     }
 
     /// Attempts to queue a protocol Disconnect within `disconnect_timeout`, then requests closure.

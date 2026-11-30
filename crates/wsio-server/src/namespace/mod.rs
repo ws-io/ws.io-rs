@@ -156,7 +156,10 @@ impl WsIoServerNamespace {
         let (ws_stream_writer, mut ws_stream_reader) = ws_stream.split();
         let connection_clone = Arc::clone(&connection);
         let connection_idle_timeout = self.config.connection_idle_timeout;
-        let mut read_ws_stream_task = tokio::task::spawn(async move {
+        // Created before spawning so the guard fires even if the task panics or never starts.
+        let cancel_on_read_exit = connection.cancel_token().drop_guard();
+        let read_ws_stream_task = tokio::task::spawn(async move {
+            let _cancel_on_read_exit = cancel_on_read_exit;
             loop {
                 let message = if let Some(idle_timeout) = connection_idle_timeout
                     && connection_clone.is_ready()
@@ -214,7 +217,11 @@ impl WsIoServerNamespace {
             }
         });
 
-        let mut write_ws_stream_task = tokio::task::spawn(write_websocket_messages(message_rx, ws_stream_writer));
+        let write_ws_stream_task = tokio::task::spawn(write_websocket_messages(
+            message_rx,
+            ws_stream_writer,
+            connection.cancel_token(),
+        ));
 
         // Supervise transport tasks throughout initialization and the ready lifetime.
         let cancel_token = connection.cancel_token();
@@ -242,29 +249,15 @@ impl WsIoServerNamespace {
             cancel_token.cancelled().await;
         };
 
-        select! {
-            biased;
-            () = connection_lifecycle => {
-                connection.close();
-                shutdown_websocket_stream_tasks(
-                    read_ws_stream_task,
-                    write_ws_stream_task,
-                    self.config.disconnect_timeout,
-                ).await;
-            },
-            _ = &mut read_ws_stream_task => {
-                #[cfg(feature = "tracing")]
-                tracing::debug!(connection_id = connection.id(), "server read task finished; aborting write task");
-                write_ws_stream_task.abort();
-                let _ = write_ws_stream_task.await;
-            },
-            _ = &mut write_ws_stream_task => {
-                #[cfg(feature = "tracing")]
-                tracing::debug!(connection_id = connection.id(), "server write task finished; aborting read task");
-                read_ws_stream_task.abort();
-                let _ = read_ws_stream_task.await;
-            },
-        }
+        // Either transport task ending cancels the connection, which also ends the lifecycle.
+        connection_lifecycle.await;
+        connection.close();
+        shutdown_websocket_stream_tasks(
+            read_ws_stream_task,
+            write_ws_stream_task,
+            self.config.disconnect_timeout,
+        )
+        .await;
 
         connection.cleanup().await;
 
@@ -631,6 +624,137 @@ mod tests {
         assert_eq!(server.connection_count(), 0);
     }
 
+    /// Serves one HTTP connection for `server` and upgrades a client on `/test` through it.
+    async fn connect_client(
+        server: &WsIoServer,
+    ) -> (
+        tokio_tungstenite::WebSocketStream<tokio::io::DuplexStream>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let (server_io, client_io) = tokio::io::duplex(4096);
+        let runtime = Arc::clone(&server.0);
+        let http_task = tokio::task::spawn(async move {
+            http1::Builder::new()
+                .serve_connection(
+                    TokioIo::new(server_io),
+                    service_fn(move |mut request: Request<Incoming>| {
+                        let runtime = Arc::clone(&runtime);
+                        async move { dispatch_request::<_, EmptyBody, Infallible>(&mut request, &runtime) }
+                    }),
+                )
+                .with_upgrades()
+                .await
+                .unwrap();
+        });
+
+        let (client, response) = timeout(
+            TEST_TIMEOUT,
+            client_async("ws://localhost/ws.io?namespace=/test", client_io),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
+        (client, http_task)
+    }
+
+    #[tokio::test]
+    async fn panicking_reader_handler_still_closes_the_websocket() {
+        let server = WsIoServer::builder()
+            .disconnect_timeout(Duration::from_secs(60))
+            .build()
+            .unwrap();
+
+        let (closed_tx, mut closed_rx) = tokio::sync::mpsc::unbounded_channel();
+        server
+            .new_namespace_builder("/test")
+            .packet_codec(WsIoPacketCodec::Msgpack)
+            .on_connect(move |connection| {
+                let closed_tx = closed_tx.clone();
+                connection.on_close(move |_| {
+                    closed_tx.send(()).unwrap();
+                    async { Ok(()) }
+                });
+
+                async { panic!("on_connect handler panicked") }
+            })
+            .register()
+            .unwrap();
+
+        let (mut client, http_task) = connect_client(&server).await;
+        let server_init = timeout(TEST_TIMEOUT, client.next()).await.unwrap().unwrap().unwrap();
+        assert!(matches!(server_init, Message::Binary(_)));
+
+        let init = WsIoPacketCodec::Msgpack.encode(&WsIoPacket::new_init(None)).unwrap();
+        timeout(TEST_TIMEOUT, client.send(Message::Binary(init)))
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Well before the 60-second grace period, so the writer ended the WebSocket itself.
+        let close = timeout(TEST_TIMEOUT, client.next()).await.unwrap().unwrap().unwrap();
+        assert!(matches!(close, Message::Close(_)), "{close:?}");
+        assert_eq!(
+            timeout(TEST_TIMEOUT, closed_rx.recv()).await.unwrap(),
+            Some(()),
+            "connection cleanup must run"
+        );
+
+        drop(client);
+        timeout(TEST_TIMEOUT, http_task).await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn server_disconnect_completes_the_close_handshake() {
+        let server = WsIoServer::builder()
+            .disconnect_timeout(Duration::from_secs(60))
+            .build()
+            .unwrap();
+
+        let namespace = server
+            .new_namespace_builder("/test")
+            .packet_codec(WsIoPacketCodec::Msgpack)
+            .register()
+            .unwrap();
+
+        async fn next_packet_type(
+            client: &mut tokio_tungstenite::WebSocketStream<tokio::io::DuplexStream>,
+        ) -> WsIoPacketType {
+            let message = timeout(TEST_TIMEOUT, client.next()).await.unwrap().unwrap().unwrap();
+            let Message::Binary(bytes) = message else {
+                panic!("expected a ws.io packet, got {message:?}");
+            };
+
+            WsIoPacketCodec::Msgpack.decode(&bytes).unwrap().r#type
+        }
+
+        let (mut client, http_task) = connect_client(&server).await;
+
+        assert!(matches!(next_packet_type(&mut client).await, WsIoPacketType::Init));
+        let init = WsIoPacketCodec::Msgpack.encode(&WsIoPacket::new_init(None)).unwrap();
+        timeout(TEST_TIMEOUT, client.send(Message::Binary(init)))
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert!(matches!(next_packet_type(&mut client).await, WsIoPacketType::Ready));
+        timeout(TEST_TIMEOUT, namespace.disconnect_all()).await.unwrap();
+        assert!(matches!(
+            next_packet_type(&mut client).await,
+            WsIoPacketType::Disconnect
+        ));
+        let close = timeout(TEST_TIMEOUT, client.next()).await.unwrap().unwrap().unwrap();
+        assert!(matches!(close, Message::Close(_)), "{close:?}");
+
+        // Reading flushes our Close reply; the server waits for it instead of dropping the TCP
+        // connection first, so the stream ends cleanly well before the 60-second grace period.
+        let end = timeout(TEST_TIMEOUT, client.next()).await.unwrap();
+        assert!(end.is_none(), "{end:?}");
+        drop(client);
+        timeout(TEST_TIMEOUT, http_task).await.unwrap().unwrap();
+    }
+
     #[tokio::test]
     async fn init_response_failure_drops_pending_init_and_allows_shutdown() {
         let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -654,31 +778,7 @@ mod tests {
             .register()
             .unwrap();
 
-        let (server_io, client_io) = tokio::io::duplex(4096);
-        let runtime = Arc::clone(&server.0);
-        let http_task = tokio::task::spawn(async move {
-            http1::Builder::new()
-                .serve_connection(
-                    TokioIo::new(server_io),
-                    service_fn(move |mut request: Request<Incoming>| {
-                        let runtime = Arc::clone(&runtime);
-                        async move { dispatch_request::<_, EmptyBody, Infallible>(&mut request, &runtime) }
-                    }),
-                )
-                .with_upgrades()
-                .await
-                .unwrap();
-        });
-
-        let (mut client, response) = timeout(
-            TEST_TIMEOUT,
-            client_async("ws://localhost/ws.io?namespace=/test", client_io),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-
-        assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
+        let (mut client, http_task) = connect_client(&server).await;
         let mut init_alive_rx = timeout(TEST_TIMEOUT, started_rx.recv()).await.unwrap().unwrap();
         assert_eq!(
             init_alive_rx.try_recv(),
