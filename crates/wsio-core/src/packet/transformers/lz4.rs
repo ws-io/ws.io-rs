@@ -57,7 +57,7 @@ impl WsIoPacketLz4TransformerConfig {
 
 pub(super) fn compress_frame(bytes: &[u8], header: WsIoPacketCompressionFrameHeader) -> anyhow::Result<Vec<u8>> {
     let capacity = get_maximum_output_size(bytes.len());
-    let mut output = header.allocate(capacity)?;
+    let mut output = header.allocate(capacity);
     output.resize(COMPRESSION_FRAME_HEADER_SIZE + capacity, 0);
     let compressed_length = compress_into(bytes, &mut output[COMPRESSION_FRAME_HEADER_SIZE..])?;
     output.truncate(COMPRESSION_FRAME_HEADER_SIZE + compressed_length);

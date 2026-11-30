@@ -47,11 +47,6 @@ fn decode_error(error: impl Into<WsIoBoxError>) -> WsIoError {
     WsIoError::transformer(WsIoTransformerOperation::Decode)(error)
 }
 
-#[inline]
-fn encode_error(error: impl Into<WsIoBoxError>) -> WsIoError {
-    WsIoError::transformer(WsIoTransformerOperation::Encode)(error)
-}
-
 enum WsIoPacketCompressionBackend {
     #[cfg(feature = "packet-transformer-lz4")]
     Lz4,
@@ -118,8 +113,11 @@ impl WsIoPacketCompressionTransformer {
         }))
     }
 
-    pub(super) async fn acquire_blocking_permit(&self) -> anyhow::Result<OwnedSemaphorePermit> {
-        Ok(Arc::clone(&self.0.blocking_semaphore).acquire_owned().await?)
+    async fn acquire_blocking_permit(&self) -> OwnedSemaphorePermit {
+        Arc::clone(&self.0.blocking_semaphore)
+            .acquire_owned()
+            .await
+            .expect("compression semaphore is never closed")
     }
 
     pub(super) fn debug_name(&self) -> &'static str {
@@ -135,7 +133,7 @@ impl WsIoPacketCompressionTransformer {
             return Err(decode_error(anyhow!("invalid compression transformer algorithm")));
         }
 
-        let original_length = usize::try_from(header.original_length).map_err(decode_error)?;
+        let original_length = header.original_length as usize;
         self.check_size_limit(original_length)?;
         let payload = bytes.slice(COMPRESSION_FRAME_HEADER_SIZE..);
         drop(bytes);
@@ -165,17 +163,18 @@ impl WsIoPacketCompressionTransformer {
 
     pub(super) async fn encode(&self, bytes: Bytes) -> WsIoResult<Bytes> {
         self.check_size_limit(bytes.len())?;
-        let raw_header = WsIoPacketCompressionFrameHeader::new(self.0.backend.algorithm(), false, bytes.len())?;
+        let raw_header = WsIoPacketCompressionFrameHeader::new(self.0.backend.algorithm(), bytes.len())?;
         if bytes.len() < self.0.compression_threshold {
-            return raw_header.encode_payload(&bytes).map_err(encode_error);
+            return Ok(raw_header.encode_payload(&bytes));
         }
 
         self.process(bytes.len(), move |backend| {
-            let mut output = backend.compress_frame(&bytes, raw_header.with_compressed(true))?;
-            if output.len() - COMPRESSION_FRAME_HEADER_SIZE >= bytes.len() {
+            let mut output = backend.compress_frame(&bytes, raw_header)?;
+            if output.len() - COMPRESSION_FRAME_HEADER_SIZE < bytes.len() {
+                WsIoPacketCompressionFrameHeader::mark_compressed(&mut output);
+            } else {
                 output.truncate(COMPRESSION_FRAME_HEADER_SIZE);
                 output.extend_from_slice(&bytes);
-                WsIoPacketCompressionFrameHeader::set_compressed_flag(&mut output, false);
             }
 
             // Queued frames retain the compressor's allocation for as long as any sender holds a clone.
@@ -187,7 +186,7 @@ impl WsIoPacketCompressionTransformer {
             Ok(output.into())
         })
         .await
-        .map_err(encode_error)
+        .map_err(WsIoError::transformer(WsIoTransformerOperation::Encode))
     }
 
     #[inline]
@@ -209,7 +208,7 @@ impl WsIoPacketCompressionTransformer {
         operation: impl FnOnce(&WsIoPacketCompressionBackend) -> anyhow::Result<Bytes> + Send + 'static,
     ) -> anyhow::Result<Bytes> {
         if work_size >= self.0.blocking_threshold && Handle::try_current().is_ok() {
-            let permit = self.acquire_blocking_permit().await?;
+            let permit = self.acquire_blocking_permit().await;
             let state = Arc::clone(&self.0);
             return tokio::task::spawn_blocking(move || {
                 let _permit = permit;
@@ -407,7 +406,7 @@ mod tests {
             // Occupy every blocking slot so choosing the blocking path is observable.
             let mut permits = Vec::new();
             while let Poll::Ready(permit) = poll!(Box::pin(transformer.acquire_blocking_permit())) {
-                permits.push(permit.unwrap());
+                permits.push(permit);
             }
 
             let small = Bytes::from(vec![b'a'; 127]);

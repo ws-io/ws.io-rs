@@ -17,8 +17,12 @@ use std::{
 
 use bytes::Bytes;
 use foldhash::HashMap;
-use futures_util::future::BoxFuture;
+use futures_util::future::{
+    BoxFuture,
+    Either,
+};
 use serde::de::DeserializeOwned;
+use smallvec::SmallVec;
 use tokio::select;
 use tokio_util::sync::CancellationToken;
 
@@ -37,9 +41,8 @@ type HandlerResult = std::thread::Result<anyhow::Result<()>>;
 
 static EMPTY_EVENT_DATA: LazyLock<EventData> = LazyLock::new(|| Arc::new(()));
 
-/// Never empty while stored in the registry; replaced as a whole on every change so dispatch
-/// only clones the `Arc` under the read lock.
-type Handlers<C> = Arc<[(u32, Handler<C>)]>;
+/// A dispatch keeps its snapshot while registrations change. The first handler fits inside the Arc.
+type Handlers<C> = Arc<SmallVec<[(u32, Handler<C>); 1]>>;
 
 struct EventEntry<C> {
     data_decoder: DataDecoder,
@@ -149,7 +152,7 @@ impl<C: Send + Sync + 'static> WsIoEventRegistry<C> {
             },
         };
 
-        if let [(_, handler)] = handlers.as_ref() {
+        if let [(_, handler)] = handlers.as_slice() {
             #[cfg(feature = "tracing")]
             tracing::trace!(event, handler_count = 1, "dispatching event handlers");
 
@@ -264,12 +267,16 @@ impl<C: Send + Sync + 'static> WsIoEventRegistry<C> {
         };
 
         let removed = if event_entry.handlers.len() == 1 {
-            state.entries.remove(event).map(|event_entry| event_entry.handlers)
+            Either::Left(state.entries.remove(event))
         } else {
-            let (before, after) = event_entry.handlers.split_at(index);
-            let handlers = before.iter().chain(&after[1..]).cloned().collect();
+            let handlers = Arc::make_mut(&mut event_entry.handlers);
+            let removed = handlers.remove(index);
+            // Release burst capacity without reallocating on every removal near a growth boundary.
+            if handlers.len() <= handlers.capacity().div_ceil(4) {
+                handlers.shrink_to_fit();
+            }
 
-            Some(mem::replace(&mut event_entry.handlers, handlers))
+            Either::Right(removed)
         };
 
         drop(state);
@@ -313,37 +320,27 @@ impl<C: Send + Sync + 'static> WsIoEventRegistry<C> {
             return handler_id;
         }
 
-        let previous = if let Some(event_entry) = state.entries.get_mut(event) {
+        if let Some(event_entry) = state.entries.get_mut(event) {
             assert_eq!(
                 event_entry.data_type_id, data_type_id,
                 "Event '{event}' already registered with a different data type — each event name must correspond to exactly one payload type."
             );
 
-            let handlers = event_entry
-                .handlers
-                .iter()
-                .cloned()
-                .chain([(handler_id, handler)])
-                .collect();
-
-            Some(mem::replace(&mut event_entry.handlers, handlers))
+            Arc::make_mut(&mut event_entry.handlers).push((handler_id, handler));
         } else {
             state.entries.insert(
                 event.to_owned(),
                 EventEntry {
                     data_decoder: decode_data_as_any_arc::<D>,
                     data_type_id,
-                    handlers: Arc::new([(handler_id, handler)]),
+                    handlers: Arc::new(SmallVec::from_buf([(handler_id, handler)])),
                 },
             );
-
-            None
-        };
+        }
 
         drop(state);
         #[cfg(feature = "tracing")]
         tracing::trace!(event, handler_id, "registered event handler");
-        drop(previous);
         handler_id
     }
 }
