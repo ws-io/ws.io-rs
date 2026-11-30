@@ -270,15 +270,25 @@ impl WsIoClientSession {
         abort_task(&self.ping_task);
         abort_task(&self.ready_timeout_task);
 
-        if let Some(on_session_close_handler) = &self.runtime.config.on_session_close_handler
-            && let Err(_err) = timeout(
+        // Runs inside the reconnect loop, so a panicking handler must not end that loop.
+        if let Some(on_session_close_handler) = &self.runtime.config.on_session_close_handler {
+            let close_handler = AssertUnwindSafe(async { on_session_close_handler(Arc::clone(self)).await });
+            match timeout(
                 self.runtime.config.on_session_close_handler_timeout,
-                on_session_close_handler(Arc::clone(self)),
+                close_handler.catch_unwind(),
             )
             .await
-        {
-            #[cfg(feature = "tracing")]
-            tracing::warn!(error = %_err, "client session close handler timed out");
+            {
+                Ok(Ok(_)) => {},
+                Ok(Err(_)) => {
+                    #[cfg(feature = "tracing")]
+                    tracing::error!("client session close handler panicked");
+                },
+                Err(_err) => {
+                    #[cfg(feature = "tracing")]
+                    tracing::warn!(error = %_err, "client session close handler timed out");
+                },
+            }
         }
 
         self.state.store(SessionState::Closed);
@@ -741,18 +751,25 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn stalled_close_hook_is_bounded_by_timeout() {
-        let (session, _, _) = new_session(|builder| {
-            builder
-                .on_session_close_handler_timeout(Duration::from_secs(1))
-                .on_session_close(async |_| {
-                    pending::<()>().await;
-                    Ok(())
-                })
-        });
+    #[expect(
+        closure_returning_async_block,
+        reason = "an async closure would borrow its captures, which the `Fn -> Fut` bound rejects"
+    )]
+    async fn stalled_or_panicking_close_hook_still_finishes_cleanup() {
+        for panics in [false, true] {
+            let (session, _, _) = new_session(|builder| {
+                builder
+                    .on_session_close_handler_timeout(Duration::from_secs(1))
+                    .on_session_close(move |_| async move {
+                        assert!(!panics, "close hook panicked");
+                        pending::<()>().await;
+                        Ok(())
+                    })
+            });
 
-        timeout(TEST_TIMEOUT, session.cleanup()).await.unwrap();
-        assert_eq!(session.state.get(), SessionState::Closed);
+            timeout(TEST_TIMEOUT, session.cleanup()).await.unwrap();
+            assert_eq!(session.state.get(), SessionState::Closed, "panics: {panics}");
+        }
     }
 
     #[tokio::test]
