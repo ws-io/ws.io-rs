@@ -7,6 +7,7 @@
 
 # Constants/Variables
 readonly WINDOWS_MSVC_LLVM_VERSION=23
+readonly WINDOWS_MSVC_TARGET='x86_64-pc-windows-msvc'
 
 # Functions
 require_windows_msvc_host() {
@@ -35,7 +36,7 @@ load_windows_msvc_env() {
     local xwin_env sysroot
 
     prepare_windows_msvc || return
-    xwin_env="$(cargo xwin env --target x86_64-pc-windows-msvc)" || return
+    xwin_env="$(cargo xwin env --target "${WINDOWS_MSVC_TARGET}")" || return
     eval "${xwin_env}"
 
     sysroot="$(rustc --print sysroot)" || return
