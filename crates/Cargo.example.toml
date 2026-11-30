@@ -2,6 +2,7 @@
 name = "crate-name"
 version = "0.1.0"
 edition.workspace = true
+rust-version.workspace = true
 
 description = ""
 # documentation = "https://docs.rs/crate-name"
@@ -14,13 +15,12 @@ categories.workspace = true
 keywords.workspace = true
 
 include = [
-  "Cargo.toml",
-  "LICENSE*",
-  "README.md",
-  "benches/**",
-  "examples/**",
-  "src/**",
-  "tests/**",
+  "/LICENSE*",
+  "/benches/**",
+  "/build.rs",
+  "/examples/**",
+  "/src/**",
+  "/tests/**",
 ]
 
 # Prevent accidental publishing for private/internal crates.
@@ -37,6 +37,9 @@ include = [
 # [package.metadata]
 
 
+[package.metadata.docs.rs]
+all-features = true
+
 # =============================================================================
 # Lints
 # =============================================================================
@@ -51,9 +54,8 @@ workspace = true
 [features]
 default = []
 
-# Convenience aliases.
-all = []
-full = ["all"]
+# Enables every feature.
+full = []
 
 # Example:
 # serde = ["dep:serde"]

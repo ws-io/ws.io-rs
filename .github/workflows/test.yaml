@@ -24,6 +24,7 @@ jobs:
       fail-fast: false
       matrix:
         os:
+          - macos-latest
           - ubuntu-latest
           - windows-latest
 
@@ -44,14 +45,10 @@ jobs:
       - name: Install cargo-llvm-cov and mold
         uses: taiki-e/install-action@v2
         with:
-          tool: cargo-llvm-cov,mold
+          tool: ${{ runner.os == 'Linux' && 'cargo-llvm-cov,mold' || 'cargo-llvm-cov' }}
 
       - name: Run tests with coverage
-        run: cargo coverage
-
-      - name: Generate lcov report
-        if: ${{ runner.os == 'Linux' }}
-        run: cargo llvm-cov report --lcov --output-path ./lcov.info --quiet
+        run: cargo ${{ runner.os == 'Linux' && 'coverage-generate' || 'coverage' }}
 
       - name: Upload coverage to Codecov
         if: ${{ runner.os == 'Linux' }}
@@ -61,3 +58,71 @@ jobs:
           files: ./lcov.info
           flags: rust
           token: ${{ secrets.CODECOV_TOKEN }}
+
+  checks:
+    name: Rust / Checks
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          cache: false
+
+      - name: Install cargo-hack and mold
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-hack,mold
+
+      - name: Check formatting
+        run: cargo format
+
+      - name: Run Clippy
+        run: cargo lint-strict
+
+      # Also covers `--no-default-features`.
+      - name: Check each feature
+        run: cargo hack check --each-feature --no-dev-deps
+
+      - name: Test without default features
+        run: cargo test --no-default-features
+
+      # Catches ungated docs linking to feature-gated items (`broken_intra_doc_links` is denied).
+      - name: Build docs without default features
+        run: cargo doc --no-default-features --no-deps
+
+  msrv:
+    name: Rust / MSRV
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # The repo's toolchain file and Cargo config are nightly-only and are not published, so drop them to build
+      # as a downstream user on `rust-version` would.
+      - name: Remove nightly-only config
+        run: rm .cargo/config.toml rust-toolchain.toml
+
+      - name: Read rust-version
+        id: msrv
+        run: echo "version=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)" >> "$GITHUB_OUTPUT"
+
+      # The action denies lint warnings by default, but an older compiler may warn about lints it does not know.
+      - name: Set up Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          build-warnings: warn
+          cache: false
+          toolchain: ${{ steps.msrv.outputs.version }}
+
+      # Default targets (lib and bins) only: tests may use APIs newer than `rust-version`.
+      - name: Check
+        run: cargo check --all-features
