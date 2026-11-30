@@ -294,7 +294,8 @@ impl WsIoClientBuilder {
     ///
     /// The handler receives the server init payload decoded as `D` and returns the
     /// init response payload; `None` means no payload on either side. It is awaited
-    /// within [`Self::init_handler_timeout`]. Payload decoding, handler, or response
+    /// within [`Self::init_handler_timeout`] and dropped if the session closes meanwhile;
+    /// a server Close frame is not read until it returns. Payload decoding, handler, or response
     /// encoding errors fail session setup.
     pub fn with_init_handler<H, Fut, D, R>(mut self, handler: H) -> Self
     where

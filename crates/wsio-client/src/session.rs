@@ -167,12 +167,19 @@ impl WsIoClientSession {
         abort_task(&self.init_timeout_task);
 
         let response_data = if let Some(init_handler) = &self.runtime.config.init_handler {
-            let Ok(result) = timeout(
+            let handler = timeout(
                 self.runtime.config.init_handler_timeout,
                 init_handler(Arc::clone(self), packet_data, &self.runtime.config.packet_codec),
-            )
-            .await
-            else {
+            );
+
+            // `Ok` keeps the read task reading so the close handshake can still complete.
+            let handler_result = select! {
+                biased;
+                () = self.cancel_token.cancelled() => return Ok(()),
+                result = handler => result,
+            };
+
+            let Ok(result) = handler_result else {
                 #[cfg(feature = "tracing")]
                 tracing::warn!("client init handler timed out");
                 return Err(WsIoError::Timeout {
@@ -186,9 +193,18 @@ impl WsIoClientSession {
             None
         };
 
-        self.state
+        if let Err(error) = self
+            .state
             .try_transition(SessionState::Initiating, SessionState::AwaitingReady)
-            .map_err(|error| WsIoError::invalid_state("initialize session", error.actual))?;
+        {
+            // Closed while the handler was finishing; `Closing` is stored before the token is
+            // cancelled, so the state is checked rather than the token.
+            if matches!(error.actual, SessionState::Closing | SessionState::Closed) {
+                return Ok(());
+            }
+
+            return Err(WsIoError::invalid_state("initialize session", error.actual));
+        }
 
         let session = Arc::clone(self);
         *self.ready_timeout_task.lock() = Some(tokio::task::spawn(async move {
@@ -632,6 +648,38 @@ mod tests {
             assert!(session.ready_timeout_task.lock().is_none());
             session.cleanup().await;
         }
+    }
+
+    #[tokio::test]
+    async fn close_drops_a_running_init_handler_without_responding() {
+        let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel();
+        let handler_alive = Arc::new(());
+        let handler_guard = Arc::clone(&handler_alive);
+        let (session, mut messages, _) = new_session(|builder| {
+            builder
+                .init_handler_timeout(Duration::from_secs(60))
+                .with_init_handler(move |_, _: Option<()>| {
+                    started_tx.send(()).unwrap();
+                    let guard = Arc::clone(&handler_guard);
+                    async move {
+                        let result = pending::<anyhow::Result<Option<()>>>().await;
+                        drop(guard);
+                        result
+                    }
+                })
+        });
+
+        session.init();
+        let mut init = Box::pin(incoming(&session, WsIoPacket::new_init(None)));
+        assert!(poll!(&mut init).is_pending());
+        started_rx.try_recv().unwrap();
+        session.close();
+        timeout(TEST_TIMEOUT, init).await.unwrap().unwrap();
+        // Only this test and the registered handler closure still hold it.
+        assert_eq!(Arc::strong_count(&handler_alive), 2);
+        assert!(messages.try_recv().is_err());
+        assert!(session.ready_timeout_task.lock().is_none());
+        session.cleanup().await;
     }
 
     #[tokio::test]
