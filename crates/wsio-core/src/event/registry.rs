@@ -33,6 +33,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     error::WsIoResult,
     packet::codecs::WsIoPacketCodec,
+    transport::PendingEvent,
 };
 
 type DataDecoder = fn(&[u8], &WsIoPacketCodec) -> WsIoResult<Arc<dyn Any + Send + Sync>>;
@@ -192,6 +193,48 @@ impl<C: Send + Sync + 'static> WsIoEventRegistry<C> {
                     }
                 }
             },
+        }
+
+        Ok(())
+    }
+
+    /// Dispatches queued events in order, holding each byte permit until its handlers finish.
+    /// Stops when cancelled, the queue ends, or the context is no longer ready at dequeue.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first payload decoding error from [`Self::dispatch_event_packet`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if multiple handlers are spawned outside a Tokio runtime.
+    pub async fn dispatch_queued_events(
+        &self,
+        ctx: &Arc<C>,
+        event_queue_rx: &mut tokio::sync::mpsc::Receiver<PendingEvent>,
+        packet_codec: &WsIoPacketCodec,
+        cancel_token: &CancellationToken,
+        is_ready: impl Fn(&C) -> bool,
+    ) -> WsIoResult<()> {
+        loop {
+            let pending = select! {
+                biased;
+                () = cancel_token.cancelled() => break,
+                pending = event_queue_rx.recv() => pending,
+            };
+
+            let Some((packet, _permit)) = pending else {
+                break;
+            };
+
+            if !is_ready(ctx) {
+                break;
+            }
+
+            if let Some(event) = packet.key {
+                self.dispatch_event_packet(Arc::clone(ctx), event, packet_codec, packet.data, cancel_token)
+                    .await?;
+            }
         }
 
         Ok(())

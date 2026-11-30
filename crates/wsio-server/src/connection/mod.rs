@@ -428,6 +428,7 @@ impl WsIoServerConnection {
                 .packet_transformer
                 .decode(encoded_packet)
                 .await?;
+
             match self.namespace.config.settings.packet_codec.decode(&encoded_packet) {
                 Ok(packet) => (packet, encoded_packet.len()),
                 Err(err) => {
@@ -512,66 +513,39 @@ impl WsIoServerConnection {
         self: &Arc<Self>,
         mut event_queue_rx: tokio::sync::mpsc::Receiver<PendingEvent>,
     ) {
-        let cancel_token = self.cancel_token();
         let connection = Arc::clone(self);
-        let event_dispatcher_task = tokio::task::spawn(async move {
-            let dispatcher = async {
-                loop {
-                    let event_packet = select! {
-                        biased;
-                        () = cancel_token.cancelled() => break,
-                        event_packet = event_queue_rx.recv() => event_packet,
-                    };
+        let task = tokio::task::spawn(async move {
+            let dispatcher = connection.event_registry.dispatch_queued_events(
+                &connection,
+                &mut event_queue_rx,
+                &connection.namespace.config.settings.packet_codec,
+                &connection.cancel_token,
+                Self::is_ready,
+            );
 
-                    // The permit is released when this iteration ends, after dispatch.
-                    let Some((event_packet, _pending_event_permit)) = event_packet else {
-                        break;
-                    };
-
-                    if !connection.is_ready() {
-                        break;
-                    }
-
-                    let Some(event) = event_packet.key else {
-                        continue;
-                    };
-
-                    if let Err(_err) = connection
-                        .event_registry
-                        .dispatch_event_packet(
-                            Arc::clone(&connection),
-                            event,
-                            &connection.namespace.config.settings.packet_codec,
-                            event_packet.data,
-                            &cancel_token,
-                        )
-                        .await
-                    {
-                        #[cfg(feature = "tracing")]
-                        tracing::warn!(
-                            connection_id = connection.id,
-                            error = &_err as &(dyn std::error::Error + 'static),
-                            "server event dispatcher failed; closing connection"
-                        );
-
-                        connection.close();
-                        break;
-                    }
-                }
-            };
-
-            if AssertUnwindSafe(dispatcher).catch_unwind().await.is_err() {
-                #[cfg(feature = "tracing")]
-                tracing::error!(
-                    connection_id = connection.id,
-                    "server event dispatcher panicked; closing connection"
-                );
-
-                connection.close();
+            match AssertUnwindSafe(dispatcher).catch_unwind().await {
+                Ok(Ok(())) => return,
+                Ok(Err(_err)) => {
+                    #[cfg(feature = "tracing")]
+                    tracing::warn!(
+                        connection_id = connection.id,
+                        error = &_err as &(dyn std::error::Error + 'static),
+                        "server event dispatcher failed; closing connection"
+                    );
+                },
+                Err(_) => {
+                    #[cfg(feature = "tracing")]
+                    tracing::error!(
+                        connection_id = connection.id,
+                        "server event dispatcher panicked; closing connection"
+                    );
+                },
             }
+
+            connection.close();
         });
 
-        *self.event_dispatcher_task.lock() = Some(event_dispatcher_task);
+        *self.event_dispatcher_task.lock() = Some(task);
     }
 
     /// Requests transport closure without sending a ws.io protocol Disconnect.

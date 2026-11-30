@@ -411,60 +411,35 @@ impl WsIoClientSession {
         self: &Arc<Self>,
         mut event_queue_rx: tokio::sync::mpsc::Receiver<PendingEvent>,
     ) {
-        let cancel_token = self.cancel_token();
         let session = Arc::clone(self);
-        *self.event_dispatcher_task.lock() = Some(tokio::task::spawn(async move {
-            let dispatcher = async {
-                loop {
-                    let event_packet = select! {
-                        biased;
-                        () = cancel_token.cancelled() => break,
-                        event_packet = event_queue_rx.recv() => event_packet,
-                    };
+        let task = tokio::task::spawn(async move {
+            let dispatcher = session.runtime.event_registry.dispatch_queued_events(
+                &session,
+                &mut event_queue_rx,
+                &session.runtime.config.packet_codec,
+                &session.cancel_token,
+                Self::is_ready,
+            );
 
-                    // The permit is released when this iteration ends, after dispatch.
-                    let Some((event_packet, _pending_event_permit)) = event_packet else {
-                        break;
-                    };
-
-                    if !session.is_ready() {
-                        break;
-                    }
-
-                    let Some(event) = event_packet.key else {
-                        continue;
-                    };
-
-                    if let Err(_err) = session
-                        .runtime
-                        .event_registry
-                        .dispatch_event_packet(
-                            Arc::clone(&session),
-                            event,
-                            &session.runtime.config.packet_codec,
-                            event_packet.data,
-                            &cancel_token,
-                        )
-                        .await
-                    {
-                        #[cfg(feature = "tracing")]
-                        tracing::warn!(
-                            error = &_err as &(dyn std::error::Error + 'static),
-                            "client event dispatcher failed; closing session"
-                        );
-
-                        session.close();
-                        break;
-                    }
-                }
-            };
-
-            if AssertUnwindSafe(dispatcher).catch_unwind().await.is_err() {
-                #[cfg(feature = "tracing")]
-                tracing::error!("client event dispatcher panicked; closing session");
-                session.close();
+            match AssertUnwindSafe(dispatcher).catch_unwind().await {
+                Ok(Ok(())) => return,
+                Ok(Err(_err)) => {
+                    #[cfg(feature = "tracing")]
+                    tracing::warn!(
+                        error = &_err as &(dyn std::error::Error + 'static),
+                        "client event dispatcher failed; closing session"
+                    );
+                },
+                Err(_) => {
+                    #[cfg(feature = "tracing")]
+                    tracing::error!("client event dispatcher panicked; closing session");
+                },
             }
-        }));
+
+            session.close();
+        });
+
+        *self.event_dispatcher_task.lock() = Some(task);
     }
 
     pub fn client(&self) -> WsIoClient {

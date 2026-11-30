@@ -320,6 +320,7 @@ mod tests {
                         .decode(bytes)
                         .await
                         .unwrap();
+
                     let packet = namespace.config.settings.packet_codec.decode(&bytes).unwrap();
                     assert!(matches!(packet.r#type, WsIoPacketType::Event));
                     assert_eq!(packet.key.as_deref(), Some("e"));
@@ -364,6 +365,7 @@ mod tests {
                 .decode(bytes)
                 .await
                 .unwrap();
+
             namespace.config.settings.packet_codec.decode(&bytes).unwrap().key
         };
 
