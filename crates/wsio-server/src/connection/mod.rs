@@ -407,6 +407,8 @@ impl WsIoServerConnection {
         // Handlers may capture this connection; dropping them breaks the reference cycle.
         self.event_registry.close();
         self.state.store(ConnectionState::Closed);
+        let unused_close_handler = self.on_close_handler.lock().take();
+        drop(unused_close_handler);
 
         #[cfg(feature = "tracing")]
         tracing::debug!(connection_id = self.id, "server connection closed");
@@ -421,13 +423,14 @@ impl WsIoServerConnection {
     /// Queues an event without waiting; a connection that is not ready reports `Closed`.
     pub(crate) fn try_emit_event_message(
         &self,
-        message: Message,
-    ) -> anyhow::Result<(), tokio::sync::mpsc::error::TrySendError<Message>> {
+        message: &Message,
+    ) -> anyhow::Result<(), tokio::sync::mpsc::error::TrySendError<()>> {
         if !self.is_ready() {
-            return Err(tokio::sync::mpsc::error::TrySendError::Closed(message));
+            return Err(tokio::sync::mpsc::error::TrySendError::Closed(()));
         }
 
-        self.message_tx.try_send(message)
+        self.message_tx.try_reserve()?.send(message.clone());
+        Ok(())
     }
 
     pub(super) async fn handle_incoming_packet(self: &Arc<Self>, encoded_packet: Bytes) -> WsIoResult<()> {
@@ -612,9 +615,8 @@ impl WsIoServerConnection {
     /// Fails if the event name is empty, encoding fails, the connection is not ready,
     /// or the transformed packet exceeds `max_outgoing_message_size`.
     pub async fn emit<D: Serialize>(&self, event: impl AsRef<str>, data: Option<&D>) -> WsIoResult<()> {
-        let packet = WsIoPacket::from_event_data(event.as_ref(), data, &self.namespace.config.settings.packet_codec)?;
-        self.emit_event_message(self.namespace.encode_packet_to_message(&packet).await?)
-            .await
+        let message = self.namespace.encode_event_message(event.as_ref(), data).await?;
+        self.emit_event_message(message).await
     }
 
     #[inline]
@@ -713,6 +715,7 @@ impl WsIoServerConnection {
 
     /// Registers a close handler. Cleanup continues if the handler unwinds or times out.
     ///
+    /// Cleanup takes the handler once and drops registrations made after that point.
     /// Namespace and server shutdown wait for close handlers, so a handler that awaits
     /// shutting down its own namespace or server waits for itself until the handler timeout;
     /// use [`tokio::spawn`] for that shutdown. The connection's managed tasks are already cancelled here.
@@ -723,7 +726,14 @@ impl WsIoServerConnection {
     {
         let handler: BoxAsyncUnaryResultHandler<Self> = Box::new(move |connection| Box::pin(handler(connection)));
         // Handler captures may re-enter on_close while being dropped.
-        let _previous = self.on_close_handler.lock().replace(handler);
+        let _previous = {
+            let mut close_handler = self.on_close_handler.lock();
+            if self.state.is(ConnectionState::Closed) {
+                return;
+            }
+
+            close_handler.replace(handler)
+        };
     }
 
     pub fn request_uri(&self) -> &Uri {
@@ -1317,6 +1327,35 @@ mod tests {
             assert_eq!(connection.state.get(), ConnectionState::Closed);
             drop(connection);
             assert!(weak.upgrade().is_none(), "{panics_in_future:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn close_handlers_registered_during_or_after_cleanup_release_the_connection() {
+        fn register_capturing_handler(connection: &Arc<WsIoServerConnection>) {
+            let captured = Arc::clone(connection);
+            connection.on_close(move |_| {
+                let _ = &captured;
+                std::future::ready(Ok(()))
+            });
+        }
+
+        let (_server, during_cleanup, _, _) = new_connection(|builder| builder);
+        during_cleanup.on_close(async |connection| {
+            register_capturing_handler(&connection);
+            Ok(())
+        });
+
+        during_cleanup.cleanup().await;
+
+        let (_server, after_cleanup, _, _) = new_connection(|builder| builder);
+        after_cleanup.cleanup().await;
+        register_capturing_handler(&after_cleanup);
+
+        for connection in [during_cleanup, after_cleanup] {
+            let weak = Arc::downgrade(&connection);
+            drop(connection);
+            assert!(weak.upgrade().is_none());
         }
     }
 

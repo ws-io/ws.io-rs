@@ -314,6 +314,15 @@ impl WsIoServerNamespace {
         .await
     }
 
+    pub(crate) async fn encode_event_message<D: Serialize>(
+        &self,
+        event: &str,
+        data: Option<&D>,
+    ) -> WsIoResult<Message> {
+        let packet = WsIoPacket::from_event_data(event, data, &self.config.settings.packet_codec)?;
+        self.encode_packet_to_message(&packet).await
+    }
+
     #[inline]
     pub(crate) fn handle_on_upgrade_request(
         self: &Arc<Self>,

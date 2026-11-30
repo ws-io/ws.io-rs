@@ -414,8 +414,10 @@ impl WsIoClientRuntime {
             biased;
             () = send_event_message_tx.closed() => return Err(disconnected()),
             result = async {
-                let packet = WsIoPacket::from_event_data(event, data, &self.config.packet_codec)?;
-                let message = self.encode_packet_to_message(&packet).await?;
+                let message = {
+                    let packet = WsIoPacket::from_event_data(event, data, &self.config.packet_codec)?;
+                    self.encode_packet_to_message(&packet).await?
+                };
 
                 send_event_message_tx.send(message).await.map_err(|_| disconnected())
             } => result?,

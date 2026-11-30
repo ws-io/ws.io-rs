@@ -172,15 +172,12 @@ impl WsIoServerNamespaceBroadcastOperator {
             "broadcasting event to namespace targets"
         );
 
-        let packet = WsIoPacket::from_event_data(event, data, &self.namespace.config.settings.packet_codec)?;
-        let message = self.namespace.encode_packet_to_message(&packet).await?;
+        let message = self.namespace.encode_event_message(event, data).await?;
 
         let mut full_targets = Vec::new();
         self.for_each_target(|connection| {
-            if let Err(tokio::sync::mpsc::error::TrySendError::Full(message)) =
-                connection.try_emit_event_message(message.clone())
-            {
-                full_targets.push((Arc::clone(connection), message));
+            if let Err(tokio::sync::mpsc::error::TrySendError::Full(())) = connection.try_emit_event_message(&message) {
+                full_targets.push(Arc::clone(connection));
             }
         });
 
@@ -189,8 +186,8 @@ impl WsIoServerNamespaceBroadcastOperator {
             iter(full_targets)
                 .for_each_concurrent(
                     self.namespace.config.settings.broadcast_concurrency_limit,
-                    async |(connection, message)| {
-                        if timeout(send_timeout, connection.emit_event_message(message))
+                    async |connection| {
+                        if timeout(send_timeout, connection.emit_event_message(message.clone()))
                             .await
                             .is_err()
                         {

@@ -11,7 +11,7 @@ use http::{
     header::CONNECTION,
 };
 use hyper::upgrade::OnUpgrade;
-use tokio_tungstenite::tungstenite::handshake::server::create_response;
+use tokio_tungstenite::tungstenite::handshake::server::create_response_with_body;
 
 use crate::runtime::WsIoServerRuntime;
 
@@ -66,18 +66,22 @@ pub(super) fn dispatch_request<ReqBody, ResBody: Default>(
         return respond(StatusCode::BAD_REQUEST);
     }
 
-    // Preserve the original handshake metadata and headers, normalizing only
-    // the Connection field already validated above.
-    let mut handshake_request = Request::new(());
-    *handshake_request.method_mut() = request.method().clone();
-    *handshake_request.uri_mut() = request.uri().clone();
-    *handshake_request.version_mut() = request.version();
-    *handshake_request.headers_mut() = request.headers().clone();
-    handshake_request
-        .headers_mut()
-        .insert(CONNECTION, HeaderValue::from_static("Upgrade"));
+    // Replace only the first value that Tungstenite reads and restore it for the connection's metadata.
+    let original_connection = mem::replace(
+        request
+            .headers_mut()
+            .get_mut(CONNECTION)
+            .expect("validated Connection header"),
+        HeaderValue::from_static("Upgrade"),
+    );
 
-    let Ok(response) = create_response(&handshake_request) else {
+    let response = create_response_with_body(request, || ());
+    *request
+        .headers_mut()
+        .get_mut(CONNECTION)
+        .expect("validated Connection header") = original_connection;
+
+    let Ok(response) = response else {
         #[cfg(feature = "tracing")]
         tracing::trace!(path = request.uri().path(), "rejecting invalid WebSocket handshake");
         return respond(StatusCode::BAD_REQUEST);
