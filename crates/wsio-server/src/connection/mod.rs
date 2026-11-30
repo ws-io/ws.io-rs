@@ -328,7 +328,15 @@ impl WsIoServerConnection {
         duration: Duration,
         future: impl Future<Output = WsIoResult<T>>,
     ) -> WsIoResult<T> {
-        timeout(duration, future).await.unwrap_or_else(|_| {
+        // Init-response, middleware, and on-connect run in the read task, which nothing else aborts
+        // until `disconnect_timeout` expires, so closing must drop them here.
+        let result = select! {
+            biased;
+            () = self.cancel_token.cancelled() => return Err(WsIoError::invalid_state(operation, self.state.get())),
+            result = timeout(duration, future) => result,
+        };
+
+        result.unwrap_or_else(|_| {
             #[cfg(feature = "tracing")]
             tracing::warn!(connection_id = self.id, operation, "server setup callback timed out");
             Err(WsIoError::Timeout {
@@ -1087,6 +1095,39 @@ mod tests {
         connection.cleanup().await;
     }
 
+    #[tokio::test]
+    async fn close_drops_a_running_setup_handler() {
+        let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (_server, connection, mut messages, _) = new_connection(|builder| {
+            builder
+                .on_connect_handler_timeout(Duration::from_secs(60))
+                .on_connect(move |_| {
+                    let (alive_tx, alive_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+                    started_tx.send(alive_rx).unwrap();
+                    async move {
+                        let _alive = alive_tx;
+                        pending::<anyhow::Result<()>>().await
+                    }
+                })
+        });
+
+        connection.init().await.unwrap();
+        messages.try_recv().unwrap();
+        let mut handshake = Box::pin(incoming(&connection, WsIoPacket::new_init(None)));
+        assert!(poll!(&mut handshake).is_pending());
+        let mut alive_rx = started_rx.try_recv().unwrap();
+        connection.close();
+        assert!(timeout(TEST_TIMEOUT, handshake).await.unwrap().is_err());
+        assert_eq!(
+            alive_rx.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
+        );
+
+        assert!(messages.try_recv().is_err());
+        assert_eq!(connection.namespace.connection_count(), 0);
+        connection.cleanup().await;
+    }
+
     #[tokio::test(start_paused = true)]
     async fn full_queues_do_not_block_disconnect_or_event_waiters() {
         let (_server, connection, mut messages, mut events) =
@@ -1216,22 +1257,8 @@ mod tests {
 
     #[tokio::test]
     async fn cleanup_releases_handlers_capturing_the_connection() {
-        let (_server, connection, _, _) = new_connection(|builder| builder);
-        let captured = Arc::clone(&connection);
-        connection.on("e", move |_, _: Arc<()>| {
-            let _connection = Arc::clone(&captured);
-            async { Ok(()) }
-        });
-
-        let weak = Arc::downgrade(&connection);
-        connection.cleanup().await;
-        drop(connection);
-        assert!(weak.upgrade().is_none());
-    }
-
-    #[tokio::test]
-    async fn panicking_close_hook_still_releases_handlers_capturing_the_connection() {
-        for panics_in_future in [false, true] {
+        // `None`: no close hook; otherwise the hook panics before or while returning its future.
+        for panics_in_future in [None, Some(false), Some(true)] {
             let (_server, connection, _, _) = new_connection(|builder| builder);
             let captured = Arc::clone(&connection);
             connection.on("e", move |_, _: Arc<()>| {
@@ -1240,26 +1267,28 @@ mod tests {
             });
 
             let calls = Arc::new(AtomicUsize::new(0));
-            let observed = Arc::clone(&calls);
-            connection.on_close(move |_| {
-                if !panics_in_future {
-                    observed.fetch_add(1, Ordering::SeqCst);
-                    panic!("close hook panicked before returning its future");
-                }
+            if let Some(panics_in_future) = panics_in_future {
+                let observed = Arc::clone(&calls);
+                connection.on_close(move |_| {
+                    if !panics_in_future {
+                        observed.fetch_add(1, Ordering::SeqCst);
+                        panic!("close hook panicked before returning its future");
+                    }
 
-                let observed = Arc::clone(&observed);
-                async move {
-                    observed.fetch_add(1, Ordering::SeqCst);
-                    panic!("close hook future panicked");
-                }
-            });
+                    let observed = Arc::clone(&observed);
+                    async move {
+                        observed.fetch_add(1, Ordering::SeqCst);
+                        panic!("close hook future panicked");
+                    }
+                });
+            }
 
             let weak = Arc::downgrade(&connection);
             connection.cleanup().await;
-            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            assert_eq!(calls.load(Ordering::SeqCst), usize::from(panics_in_future.is_some()));
             assert_eq!(connection.state.get(), ConnectionState::Closed);
             drop(connection);
-            assert!(weak.upgrade().is_none());
+            assert!(weak.upgrade().is_none(), "{panics_in_future:?}");
         }
     }
 
@@ -1363,17 +1392,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn namespace_shutdown_during_setup_does_not_register_connection() {
+    async fn namespace_shutdown_while_queueing_ready_does_not_register_connection() {
+        let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel();
+        let release = Arc::new(Semaphore::new(0));
         let (server, connection, mut messages, _) = new_connection(|builder| {
-            builder.on_connect(async |connection| {
-                connection.namespace().shutdown().await;
-                Ok(())
-            })
+            builder
+                .packet_codec(WsIoPacketCodec::Msgpack)
+                .packet_transformer(WsIoPacketTransformer::custom(Arc::new(ReadyGateTransformer {
+                    started_tx,
+                    release: Arc::clone(&release),
+                })))
         });
 
         connection.init().await.unwrap();
         messages.try_recv().unwrap();
-        let error = incoming(&connection, WsIoPacket::new_init(None)).await.unwrap_err();
+        let connection_clone = Arc::clone(&connection);
+        let handshake =
+            tokio::task::spawn(async move { incoming(&connection_clone, WsIoPacket::new_init(None)).await });
+
+        // Setup callbacks have finished, so only the registration check can still refuse the connection.
+        assert_eq!(timeout(TEST_TIMEOUT, started_rx.recv()).await.unwrap(), Some(()));
+        timeout(TEST_TIMEOUT, connection.namespace().shutdown()).await.unwrap();
+        release.add_permits(1);
+        let error = timeout(TEST_TIMEOUT, handshake).await.unwrap().unwrap().unwrap_err();
         assert!(
             matches!(
                 error,

@@ -102,6 +102,8 @@ impl WsIoServer {
         WsIoServerService::new(inner, Arc::clone(&self.0))
     }
 
+    /// Shuts down every namespace and waits for their connections to clean up. The server cannot be
+    /// restarted: later registrations, upgrades, and server-wide emits are rejected.
     pub async fn shutdown(&self) {
         self.0.shutdown().await;
     }

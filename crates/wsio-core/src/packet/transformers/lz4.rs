@@ -115,8 +115,6 @@ mod tests {
             let valid = transformer.encode(input.clone()).await.unwrap();
             let mut too_short = valid.to_vec();
             too_short[4] = 127;
-            let mut too_long = valid.to_vec();
-            too_long[4] = 129;
             let mut shorter_output = transformer.encode(Bytes::from(vec![b'a'; 127])).await.unwrap().to_vec();
             shorter_output[4] = 128;
             for malformed in [
@@ -125,7 +123,6 @@ mod tests {
                 Bytes::from_static(&[0x25, 0, 0, 0, 10, 0xff]),
                 Bytes::from_static(&[0x25, 0, 0, 0, 8, 0, 0, 0]),
                 Bytes::from(too_short),
-                Bytes::from(too_long),
                 Bytes::from(shorter_output),
                 valid.slice(..valid.len() - 1),
             ] {

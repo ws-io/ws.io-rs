@@ -477,6 +477,7 @@ mod tests {
     use super::*;
     use crate::{
         builder::WsIoClientBuilder,
+        core::packet::codecs::WsIoPacketCodec,
         test_support::{
             TEST_TIMEOUT,
             park_until_dropped,
@@ -717,14 +718,10 @@ mod tests {
     #[tokio::test]
     async fn pending_event_budget_is_held_until_dispatch_finishes() {
         // Budget for exactly two encoded events (the whole decoded buffer is charged); the count limit is not the bottleneck.
-        let event_size = crate::core::packet::codecs::WsIoPacketCodec::Msgpack
+        let event_size = WsIoPacketCodec::Msgpack
             .encode(&WsIoPacket::new_event(
                 "e",
-                Some(
-                    crate::core::packet::codecs::WsIoPacketCodec::Msgpack
-                        .encode_data(&7_u8)
-                        .unwrap(),
-                ),
+                Some(WsIoPacketCodec::Msgpack.encode_data(&7_u8).unwrap()),
             ))
             .unwrap()
             .len();

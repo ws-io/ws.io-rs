@@ -76,7 +76,8 @@ pub(crate) struct WsIoClientRun {
 }
 
 impl WsIoClientRun {
-    /// Packet handlers only request the stop. Other callers can wait for the same cleanup.
+    /// Starts this run's disconnect at most once, in a task that finishes even if every caller is
+    /// dropped; the returned token is cancelled when that cleanup ends.
     pub(crate) fn request_disconnect(self: &Arc<Self>, runtime: &Arc<WsIoClientRuntime>) -> &CancellationToken {
         self.disconnect_completion.get_or_init(|| {
             let completed = CancellationToken::new();
@@ -153,14 +154,15 @@ impl WsIoClientRuntime {
                 #[cfg(feature = "tracing")]
                 tracing::trace!("dequeued client event message for delivery");
                 loop {
-                    if let Some(session) = runtime.session.load().as_ref()
+                    // `load_full`: an arc-swap guard should not be held across this possibly long await.
+                    if let Some(session) = runtime.session.load_full()
                         && session.emit_event_message(message.clone()).await.is_ok()
                     {
                         break;
                     }
 
                     let notified = runtime.wake_send_event_message_task_notify.notified();
-                    if let Some(session) = runtime.session.load().as_ref()
+                    if let Some(session) = runtime.session.load_full()
                         && session.emit_event_message(message.clone()).await.is_ok()
                     {
                         break;
@@ -535,27 +537,6 @@ mod tests {
         started_tx: tokio::sync::mpsc::UnboundedSender<tokio::sync::mpsc::UnboundedReceiver<()>>,
     }
 
-    #[test]
-    fn reconnect_delay_backs_off_within_bounds() {
-        let base = Duration::from_millis(125);
-        for (max, failures, lower, upper) in [
-            (None, 9, base, base),
-            (Some(base), 9, base, base),
-            (Some(Duration::from_millis(100)), 9, base, base),
-            (Some(Duration::from_secs(5)), 0, base, base),
-            (Some(Duration::from_secs(5)), 1, base, base),
-            (Some(Duration::from_secs(5)), 2, base, base * 2),
-            (Some(Duration::from_secs(5)), 4, base, base * 8),
-            (Some(Duration::from_secs(5)), 40, base, Duration::from_secs(5)),
-            (Some(Duration::MAX), u32::MAX, base, Duration::MAX),
-        ] {
-            for _ in 0..32 {
-                let delay = reconnect_delay(base, max, failures);
-                assert!((lower..=upper).contains(&delay), "{max:?} {failures}: {delay:?}");
-            }
-        }
-    }
-
     #[async_trait]
     impl WsIoPacketCustomTransformer for StalledEventTransformer {
         async fn decode(&self, bytes: &[u8]) -> anyhow::Result<Bytes> {
@@ -574,6 +555,27 @@ mod tests {
             }
 
             Ok(Bytes::copy_from_slice(bytes))
+        }
+    }
+
+    #[test]
+    fn reconnect_delay_backs_off_within_bounds() {
+        let base = Duration::from_millis(125);
+        for (max, failures, lower, upper) in [
+            (None, 9, base, base),
+            (Some(base), 9, base, base),
+            (Some(Duration::from_millis(100)), 9, base, base),
+            (Some(Duration::from_secs(5)), 0, base, base),
+            (Some(Duration::from_secs(5)), 1, base, base),
+            (Some(Duration::from_secs(5)), 2, base, base * 2),
+            (Some(Duration::from_secs(5)), 4, base, base * 8),
+            (Some(Duration::from_secs(5)), 40, base, Duration::from_secs(5)),
+            (Some(Duration::MAX), u32::MAX, base, Duration::MAX),
+        ] {
+            for _ in 0..32 {
+                let delay = reconnect_delay(base, max, failures);
+                assert!((lower..=upper).contains(&delay), "{max:?} {failures}: {delay:?}");
+            }
         }
     }
 

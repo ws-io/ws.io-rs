@@ -120,19 +120,14 @@ impl WsIoClientBuilder {
         self
     }
 
-    /// Sets the maximum duration for a WebSocket connection attempt.
-    ///
-    /// This covers the transport connection and HTTP upgrade, not ws.io protocol
-    /// initialization.
+    /// Sets the timeout for each attempt's transport connection and HTTP upgrade, excluding ws.io
+    /// protocol initialization.
     pub fn connect_timeout(mut self, duration: impl Into<Option<Duration>>) -> Self {
         self.config.connect_timeout = duration.into();
         self
     }
 
-    /// Sets the maximum duration for graceful WebSocket shutdown.
-    ///
-    /// If the read/write tasks do not finish within this duration, they are
-    /// aborted.
+    /// Sets how long session shutdown waits for the WebSocket read and write tasks before aborting them.
     pub fn disconnect_timeout(mut self, duration: Duration) -> Self {
         self.config.disconnect_timeout = duration;
         self
@@ -144,11 +139,8 @@ impl WsIoClientBuilder {
         self
     }
 
-    /// Sets the maximum duration for waiting for the server init packet.
-    ///
-    /// This starts after the WebSocket connection is established. If the packet
-    /// is not received in time, the session closes and the runtime may reconnect
-    /// after [`Self::reconnect_delay`] (see [`Self::max_reconnect_delay`]).
+    /// Sets how long a session waits for the server init packet after the WebSocket connects;
+    /// expiry closes the session.
     pub fn init_packet_timeout(mut self, duration: Duration) -> Self {
         self.config.init_packet_timeout = duration;
         self

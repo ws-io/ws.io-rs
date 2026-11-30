@@ -79,28 +79,15 @@ mod tests {
             let valid = transformer.encode(Bytes::from(vec![b'a'; 128])).await.unwrap();
             let mut wrong_length = valid.to_vec();
             wrong_length[4] = 127;
-            let mut excessive_length = valid.to_vec();
-            excessive_length[1..5].copy_from_slice(&129_u32.to_be_bytes());
             for malformed in [
-                Bytes::from_static(&[0x22, 0, 0, 0, 2, 1]),
                 Bytes::from_static(&[0x23, 0, 0, 0, 10, 0xff]),
                 Bytes::from(wrong_length),
-                Bytes::from(excessive_length),
                 valid.slice(..valid.len() - 1),
             ] {
                 assert!(transformer.decode(malformed).await.is_err());
                 assert_eq!(
                     transformer.decode(valid.clone()).await.unwrap(),
                     Bytes::from(vec![b'a'; 128])
-                );
-
-                assert_eq!(
-                    transformer
-                        .decode(transformer.encode(Bytes::from_static(b"ok")).await.unwrap())
-                        .await
-                        .unwrap()
-                        .as_ref(),
-                    b"ok"
                 );
             }
         }

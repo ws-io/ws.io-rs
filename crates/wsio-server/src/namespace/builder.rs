@@ -36,8 +36,8 @@ use crate::{
 /// namespace only and are documented there.
 ///
 /// Registering a callback replaces the previous one of that kind. Callbacks may run
-/// concurrently for different connections, with no ordering across connections. A timeout
-/// drops unfinished callback work without rolling back completed side effects.
+/// concurrently for different connections, with no ordering across connections. A timeout or
+/// connection close drops unfinished callback work without rolling back completed side effects.
 #[derive(Debug)]
 #[must_use]
 pub struct WsIoServerNamespaceBuilder {
@@ -76,8 +76,8 @@ impl WsIoServerNamespaceBuilder {
         self
     }
 
-    pub fn connection_idle_timeout(mut self, duration: Option<Duration>) -> Self {
-        self.config.settings.connection_idle_timeout = duration;
+    pub fn connection_idle_timeout(mut self, duration: impl Into<Option<Duration>>) -> Self {
+        self.config.settings.connection_idle_timeout = duration.into();
         self
     }
 

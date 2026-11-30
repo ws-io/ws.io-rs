@@ -73,8 +73,8 @@ impl WsIoServerBuilder {
     /// Sets how long a ready connection may wait for its next WebSocket message; `None` disables it.
     ///
     /// Packet processing time is not counted, and `Some(Duration::ZERO)` does not disable the timeout.
-    pub fn connection_idle_timeout(mut self, duration: Option<Duration>) -> Self {
-        self.config.settings.connection_idle_timeout = duration;
+    pub fn connection_idle_timeout(mut self, duration: impl Into<Option<Duration>>) -> Self {
+        self.config.settings.connection_idle_timeout = duration.into();
         self
     }
 
