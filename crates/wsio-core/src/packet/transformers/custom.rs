@@ -15,9 +15,7 @@ use bytes::Bytes;
 /// to the client's decoder instead.
 #[async_trait]
 pub trait WsIoPacketCustomTransformer: Send + Sync + 'static {
-    /// Decodes one transformed packet received from the WebSocket.
     async fn decode(&self, bytes: &[u8]) -> anyhow::Result<Bytes>;
 
-    /// Encodes one codec packet before it is sent over the WebSocket.
     async fn encode(&self, bytes: &[u8]) -> anyhow::Result<Bytes>;
 }

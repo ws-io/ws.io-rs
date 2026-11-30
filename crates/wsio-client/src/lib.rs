@@ -62,6 +62,8 @@ impl WsIoClient {
         WsIoClientBuilder::new(url)
     }
 
+    /// [`Self::connect`] on a stopped client starts a new token, which [`Self::disconnect`]
+    /// cancels; a token taken before the first `connect` is never cancelled.
     pub fn cancel_token(&self) -> CancellationToken {
         self.0.cancel_token()
     }
@@ -109,6 +111,7 @@ impl WsIoClient {
         self.0.on(event.as_ref(), handler)
     }
 
+    /// Dropped once the current [`Self::cancel_token`] is cancelled.
     #[inline]
     pub fn spawn_task<F: Future<Output = anyhow::Result<()>> + Send + 'static>(&self, future: F) {
         self.0.spawn_task(future);

@@ -177,7 +177,9 @@ impl WsIoClientBuilder {
     /// Registers a handler that runs once when a client session closes.
     ///
     /// Session cleanup awaits it within [`Self::on_session_close_handler_timeout`];
-    /// returned errors are ignored.
+    /// returned errors and panics are ignored. Awaiting [`WsIoClient::disconnect`] here
+    /// waits on this cleanup, so the handler is dropped at the timeout; call it from
+    /// `tokio::spawn` instead (`session.spawn_task` work is already cancelled here).
     pub fn on_session_close<H, Fut>(mut self, handler: H) -> Self
     where
         H: Fn(Arc<WsIoClientSession>) -> Fut + Send + Sync + 'static,

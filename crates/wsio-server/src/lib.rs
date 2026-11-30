@@ -63,7 +63,7 @@ impl WsIoServer {
         WsIoServerLayer::new(Arc::clone(&self.0))
     }
 
-    /// Looks up a namespace by its normalized path.
+    /// Looks up a namespace after normalizing `path`; an invalid path returns `None`.
     #[inline]
     pub fn of(&self, path: impl AsRef<str>) -> Option<Arc<WsIoServerNamespace>> {
         self.0.get_namespace(path.as_ref())

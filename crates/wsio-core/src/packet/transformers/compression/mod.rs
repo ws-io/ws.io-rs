@@ -251,6 +251,60 @@ mod tests {
     use crate::test_support::TEST_TIMEOUT;
 
     #[tokio::test]
+    async fn wire_layout_threshold_and_raw_fallback_are_exact() {
+        for blocking_threshold in [0, usize::MAX] {
+            // Transformer, raw descriptor, and an independent reference compressor.
+            let backends = [
+                #[cfg(feature = "packet-transformer-lz4")]
+                (
+                    WsIoPacketCompressionTransformer::lz4(WsIoPacketLz4TransformerConfig {
+                        blocking_threshold,
+                        compression_threshold: 128,
+                        max_decompressed_size: 1024,
+                    }),
+                    0x24,
+                    lz4_flex::block::compress as fn(&[u8]) -> Vec<u8>,
+                ),
+                #[cfg(feature = "packet-transformer-zstd")]
+                (
+                    WsIoPacketCompressionTransformer::zstd(WsIoPacketZstdTransformerConfig {
+                        blocking_threshold,
+                        compression_threshold: 128,
+                        max_decompressed_size: 1024,
+                        ..WsIoPacketZstdTransformerConfig::default()
+                    }),
+                    0x22,
+                    |input: &[u8]| {
+                        zstd::bulk::compress(input, WsIoPacketZstdTransformerConfig::default().compression_level)
+                            .unwrap()
+                    },
+                ),
+            ];
+
+            for (transformer, raw_descriptor, compress) in backends {
+                for input in [
+                    Bytes::new(),
+                    Bytes::from_static(b"x"),
+                    Bytes::from(vec![b'a'; 127]),
+                    Bytes::from(vec![b'a'; 128]),
+                    Bytes::from(vec![b'a'; 129]),
+                    Bytes::from((0..=255).collect::<Vec<u8>>()),
+                    Bytes::from(vec![b'a'; 1024]),
+                ] {
+                    let compressed = compress(&input);
+                    let use_compressed = input.len() >= 128 && compressed.len() < input.len();
+                    let mut expected = vec![raw_descriptor | u8::from(use_compressed)];
+                    expected.extend_from_slice(&u32::try_from(input.len()).unwrap().to_be_bytes());
+                    expected.extend_from_slice(if use_compressed { &compressed } else { &input });
+                    let encoded = transformer.encode(input.clone()).await.unwrap();
+                    assert_eq!(encoded.as_ref(), expected.as_slice(), "{raw_descriptor:#x}");
+                    assert_eq!(transformer.decode(encoded).await.unwrap(), input);
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn payloads_over_the_size_limit_are_rejected_on_encode_and_decode() {
         for compression_threshold in [0, usize::MAX] {
             let transformers = [

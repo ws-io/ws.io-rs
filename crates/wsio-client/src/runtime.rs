@@ -60,7 +60,6 @@ use crate::{
     session::WsIoClientSession,
 };
 
-/// Task handles owned by the lifecycle; only reachable while holding `lifecycle_lock`.
 #[derive(Debug, Default)]
 struct LifecycleTasks {
     connection_loop: Option<tokio::task::JoinHandle<()>>,
@@ -444,8 +443,8 @@ impl WsIoClientRuntime {
     }
 }
 
-/// Picks the delay after `failures` consecutive attempts that ended without a ready session (0 after a
-/// session that became ready); see [`WsIoClientBuilder::max_reconnect_delay`](crate::builder::WsIoClientBuilder::max_reconnect_delay).
+/// `failures` is 0 after a session that became ready; see
+/// [`WsIoClientBuilder::max_reconnect_delay`](crate::builder::WsIoClientBuilder::max_reconnect_delay).
 fn reconnect_delay(base: Duration, max: Option<Duration>, failures: u32) -> Duration {
     let Some(max) = max.filter(|max| *max > base) else {
         return base;
@@ -473,7 +472,15 @@ mod tests {
     use anyhow::bail;
     use async_trait::async_trait;
     use bytes::Bytes;
-    use futures_util::poll;
+    use futures_util::{
+        SinkExt,
+        poll,
+    };
+    use tokio::net::{
+        TcpListener,
+        TcpStream,
+    };
+    use tokio_tungstenite::WebSocketStream;
 
     use super::*;
     use crate::{
@@ -549,11 +556,106 @@ mod tests {
         configure(builder).build().unwrap()
     }
 
+    async fn accept(listener: &TcpListener) -> WebSocketStream<TcpStream> {
+        let (stream, _) = timeout(TEST_TIMEOUT, listener.accept()).await.unwrap().unwrap();
+        timeout(TEST_TIMEOUT, tokio_tungstenite::accept_async(stream))
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    async fn send_packet(server: &mut WebSocketStream<TcpStream>, client: &WsIoClient, packet: &WsIoPacket) {
+        let message = client.0.encode_packet_to_message(packet).await.unwrap();
+        timeout(TEST_TIMEOUT, server.send(message)).await.unwrap().unwrap();
+    }
+
+    async fn recv_packet(server: &mut WebSocketStream<TcpStream>, client: &WsIoClient) -> WsIoPacket {
+        let message = timeout(TEST_TIMEOUT, server.next()).await.unwrap().unwrap().unwrap();
+        let Message::Binary(bytes) = message else {
+            panic!("expected a binary packet, got {message:?}")
+        };
+
+        let config = &client.0.config;
+        let bytes = config.packet_transformer.decode(bytes).await.unwrap();
+        config.packet_codec.decode(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn event_queued_without_a_session_is_delivered_after_reconnect() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let client = WsIoClient::builder(format!("ws://{address}/test"))
+            .unwrap()
+            .reconnect_delay(Duration::ZERO)
+            .build()
+            .unwrap();
+
+        timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
+        timeout(TEST_TIMEOUT, client.emit("queued", Some(&7_u8)))
+            .await
+            .unwrap()
+            .unwrap();
+
+        // The first connection ends before the handshake, so the event must wait for the next session.
+        drop(accept(&listener).await);
+        let mut server = accept(&listener).await;
+        send_packet(&mut server, &client, &WsIoPacket::new_init(None)).await;
+        assert!(matches!(
+            recv_packet(&mut server, &client).await.r#type,
+            WsIoPacketType::Init
+        ));
+
+        send_packet(&mut server, &client, &WsIoPacket::new_ready()).await;
+        let packet = recv_packet(&mut server, &client).await;
+        assert!(matches!(packet.r#type, WsIoPacketType::Event));
+        assert_eq!(packet.key.as_deref(), Some("queued"));
+        assert_eq!(
+            client
+                .0
+                .config
+                .packet_codec
+                .decode_data::<u8>(&packet.data.unwrap())
+                .unwrap(),
+            7
+        );
+
+        drop(server);
+        drop(listener);
+        timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn server_disconnect_packet_stops_the_runtime() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let client = WsIoClient::builder(format!("ws://{address}/test"))
+            .unwrap()
+            .reconnect_delay(Duration::ZERO)
+            .build()
+            .unwrap();
+
+        timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
+        let mut server = accept(&listener).await;
+        send_packet(&mut server, &client, &WsIoPacket::new_disconnect()).await;
+        // Reading lets the server answer the client's Close so shutdown is not left to the timeout.
+        let drain = tokio::task::spawn(async move { while let Some(Ok(_)) = server.next().await {} });
+        timeout(TEST_TIMEOUT, async {
+            while client.0.running.load(Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+
+        // Joins the disconnect started by the packet.
+        timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
+        assert!(client.emit::<()>("after", None).await.is_err());
+        timeout(TEST_TIMEOUT, drain).await.unwrap().unwrap();
+    }
+
     #[tokio::test]
     async fn server_initiated_close_gets_a_close_reply() {
-        use futures_util::SinkExt;
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let client = WsIoClient::builder(format!("ws://{address}/test"))
             .unwrap()
@@ -563,12 +665,7 @@ mod tests {
             .unwrap();
 
         timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
-        let (stream, _) = timeout(TEST_TIMEOUT, listener.accept()).await.unwrap().unwrap();
-        let mut server = timeout(TEST_TIMEOUT, tokio_tungstenite::accept_async(stream))
-            .await
-            .unwrap()
-            .unwrap();
-
+        let mut server = accept(&listener).await;
         timeout(TEST_TIMEOUT, server.send(Message::Close(None)))
             .await
             .unwrap()

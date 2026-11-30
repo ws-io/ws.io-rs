@@ -76,13 +76,10 @@ impl WsIoPacketTransformer {
         }
     }
 
-    /// Decodes one complete transformed WebSocket packet.
-    ///
     /// # Errors
     ///
-    /// Custom transformer errors and malformed built-in frames or other algorithms are
-    /// [`WsIoError::Transformer`]; built-in original lengths above `max_decompressed_size` are
-    /// [`WsIoError::MessageTooLarge`].
+    /// Built-in original lengths above `max_decompressed_size` are [`WsIoError::MessageTooLarge`];
+    /// every other failure is [`WsIoError::Transformer`].
     pub async fn decode(&self, bytes: Bytes) -> WsIoResult<Bytes> {
         match &self.kind {
             WsIoPacketTransformerKind::Noop => Ok(bytes),
@@ -96,12 +93,10 @@ impl WsIoPacketTransformer {
         }
     }
 
-    /// Encodes one complete codec packet for WebSocket transmission.
-    ///
     /// # Errors
     ///
-    /// Custom transformer errors are [`WsIoError::Transformer`]; built-in input above
-    /// `max_decompressed_size` or `u32::MAX` bytes is [`WsIoError::MessageTooLarge`].
+    /// Built-in input above `max_decompressed_size` or `u32::MAX` bytes is
+    /// [`WsIoError::MessageTooLarge`]; every other failure is [`WsIoError::Transformer`].
     pub async fn encode(&self, bytes: Bytes) -> WsIoResult<Bytes> {
         match &self.kind {
             WsIoPacketTransformerKind::Noop => Ok(bytes),

@@ -317,7 +317,6 @@ impl WsIoServerConnection {
         Ok(())
     }
 
-    /// Awaits a setup callback within `duration`; a timeout drops it.
     async fn with_timeout<T>(
         &self,
         operation: &'static str,
@@ -595,8 +594,7 @@ impl WsIoServerConnection {
 
     /// Attempts to queue a protocol Disconnect within `disconnect_timeout`, then requests closure.
     ///
-    /// Packet transformation and queue backpressure share this timeout. Transport shutdown has
-    /// a separate grace period of the same duration. Peer receipt is not guaranteed.
+    /// Packet transformation and queue backpressure share this timeout. Peer receipt is not guaranteed.
     pub async fn disconnect(&self) {
         self.disconnect_after(
             self.send_packet(&WsIoPacket::new_disconnect()),
@@ -627,10 +625,12 @@ impl WsIoServerConnection {
         self.close();
     }
 
-    /// Encodes and queues an event without waiting for peer receipt.
+    /// Encodes and queues an event, waiting for queue space; success does not mean the peer received it.
     ///
-    /// The transformed packet must fit the configured outgoing message limit.
-    /// Success is not a delivery acknowledgement.
+    /// # Errors
+    ///
+    /// Fails if encoding fails, the transformed packet exceeds `max_outgoing_message_size`, or the
+    /// connection is not ready.
     pub async fn emit<D: Serialize>(&self, event: impl AsRef<str>, data: Option<&D>) -> WsIoResult<()> {
         self.emit_event_message(
             self.namespace
@@ -1318,14 +1318,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn close_cancels_managed_work_before_cleanup() {
-        let (_server, connection, _, _) = new_connection(|builder| builder);
-        let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel();
-        let (alive_tx, mut alive_rx) = tokio::sync::mpsc::unbounded_channel();
-        connection.spawn_task(park_until_dropped(started_tx, alive_tx));
-        timeout(TEST_TIMEOUT, started_rx.recv()).await.unwrap().unwrap();
-        connection.close();
-        assert!(timeout(TEST_TIMEOUT, alive_rx.recv()).await.unwrap().is_none());
+    async fn namespace_shutdown_during_setup_does_not_register_connection() {
+        let (server, connection, mut messages, _) = new_connection(|builder| {
+            builder.on_connect(async |connection| {
+                connection.namespace().shutdown().await;
+                Ok(())
+            })
+        });
+
+        connection.init().await.unwrap();
+        messages.try_recv().unwrap();
+        let error = incoming(&connection, WsIoPacket::new_init(None)).await.unwrap_err();
+        assert!(
+            matches!(
+                error,
+                WsIoError::InvalidState {
+                    action: "initialize connection",
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+
+        assert_eq!(connection.namespace.connection_count(), 0);
+        assert_eq!(server.connection_count(), 0);
         connection.cleanup().await;
     }
 

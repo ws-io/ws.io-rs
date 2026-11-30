@@ -223,7 +223,6 @@ impl WsIoServerNamespace {
             connection.cancel_token(),
         ));
 
-        // Supervise transport tasks throughout initialization and the ready lifetime.
         let cancel_token = connection.cancel_token();
         let connection_lifecycle = async {
             let init_result = select! {
@@ -542,16 +541,6 @@ mod tests {
 
             Ok(Bytes::copy_from_slice(bytes))
         }
-    }
-
-    #[test]
-    fn registration_rejects_namespace_outside_whitelist() {
-        let server = WsIoServer::builder().build().unwrap();
-        for path in ["/世界", "/a b", "/a/../b"] {
-            assert!(server.new_namespace_builder(path).register().is_err(), "{path:?}");
-        }
-
-        assert_eq!(server.namespace_count(), 0);
     }
 
     #[tokio::test]

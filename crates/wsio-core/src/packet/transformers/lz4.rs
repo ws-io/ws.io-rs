@@ -10,7 +10,6 @@ use super::compression::frame::{
     WsIoPacketCompressionFrameHeader,
 };
 
-/// Configuration for the built-in LZ4 block packet transformer.
 #[derive(Debug, Clone, Copy)]
 #[must_use]
 #[non_exhaustive]
@@ -77,42 +76,11 @@ pub(super) fn decompress(payload: &[u8], original_length: usize) -> anyhow::Resu
 #[cfg(test)]
 mod tests {
     use futures_util::FutureExt;
-    use lz4_flex::block::compress;
 
     use super::{
         super::compression::WsIoPacketCompressionTransformer,
         *,
     };
-
-    #[tokio::test]
-    async fn wire_layout_threshold_and_raw_fallback_are_exact() {
-        for blocking_threshold in [0, usize::MAX] {
-            let transformer = WsIoPacketCompressionTransformer::lz4(WsIoPacketLz4TransformerConfig {
-                blocking_threshold,
-                compression_threshold: 128,
-                max_decompressed_size: 1024,
-            });
-
-            for input in [
-                Bytes::new(),
-                Bytes::from_static(b"x"),
-                Bytes::from(vec![b'a'; 127]),
-                Bytes::from(vec![b'a'; 128]),
-                Bytes::from(vec![b'a'; 129]),
-                Bytes::from((0..=255).collect::<Vec<u8>>()),
-                Bytes::from(vec![b'a'; 1024]),
-            ] {
-                let compressed = compress(&input);
-                let use_compressed = input.len() >= 128 && compressed.len() < input.len();
-                let mut expected = vec![if use_compressed { 0x25 } else { 0x24 }];
-                expected.extend_from_slice(&u32::try_from(input.len()).unwrap().to_be_bytes());
-                expected.extend_from_slice(if use_compressed { &compressed } else { &input });
-                let encoded = transformer.encode(input.clone()).await.unwrap();
-                assert_eq!(encoded.as_ref(), expected.as_slice());
-                assert_eq!(transformer.decode(encoded).await.unwrap(), input);
-            }
-        }
-    }
 
     #[test]
     fn independent_block_fixture_and_runtime_free_processing_work() {

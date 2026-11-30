@@ -147,11 +147,15 @@ impl WsIoServerNamespaceBroadcastOperator {
             .await;
     }
 
-    /// Encodes and queues an event without waiting for peer receipt.
+    /// Encodes the event once and queues it to each target; success does not mean any peer received it.
     ///
-    /// The transformed packet must fit the configured outgoing message limit.
-    /// Success is not a delivery acknowledgement; disconnected broadcast targets may be skipped, and
-    /// targets whose queue stays full past `broadcast_send_timeout` are closed.
+    /// Targets that are not ready are skipped, and targets whose queue stays full past
+    /// `broadcast_send_timeout` are closed.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the namespace is not running, encoding fails, or the transformed packet exceeds
+    /// `max_outgoing_message_size`.
     pub async fn emit<D: Serialize>(self, event: impl AsRef<str>, data: Option<&D>) -> WsIoResult<()> {
         if !self.namespace.is_running() {
             return Err(WsIoError::invalid_state("emit", format_args!("not running")));
