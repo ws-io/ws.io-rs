@@ -182,20 +182,20 @@ mod tests {
         for (transformer, descriptor) in [
             #[cfg(feature = "packet-transformer-zstd")]
             (
-                WsIoPacketTransformer::zstd(WsIoPacketZstdTransformerConfig {
-                    compression_threshold: usize::MAX,
-                    max_decompressed_size: 4,
-                    ..WsIoPacketZstdTransformerConfig::default()
-                }),
+                WsIoPacketTransformer::zstd(
+                    WsIoPacketZstdTransformerConfig::default()
+                        .compression_threshold(usize::MAX)
+                        .max_decompressed_size(4),
+                ),
                 0x22,
             ),
             #[cfg(feature = "packet-transformer-lz4")]
             (
-                WsIoPacketTransformer::lz4(WsIoPacketLz4TransformerConfig {
-                    compression_threshold: usize::MAX,
-                    max_decompressed_size: 4,
-                    ..WsIoPacketLz4TransformerConfig::default()
-                }),
+                WsIoPacketTransformer::lz4(
+                    WsIoPacketLz4TransformerConfig::default()
+                        .compression_threshold(usize::MAX)
+                        .max_decompressed_size(4),
+                ),
                 0x24,
             ),
         ] {

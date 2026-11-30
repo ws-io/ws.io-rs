@@ -108,6 +108,7 @@ impl WsIoError {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WsIoCodecOperation {
     Decode,
     DecodeData,
@@ -127,6 +128,7 @@ impl Display for WsIoCodecOperation {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WsIoTransformerOperation {
     Decode,
     Encode,

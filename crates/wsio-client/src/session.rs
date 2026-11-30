@@ -345,6 +345,7 @@ impl WsIoClientSession {
             },
             WsIoPacketType::Init => self.handle_init_packet(packet.data.as_deref()).await,
             WsIoPacketType::Ready => self.handle_ready_packet(),
+            _ => Ok(()),
         }
     }
 

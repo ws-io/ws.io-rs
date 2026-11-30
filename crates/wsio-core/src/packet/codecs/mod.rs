@@ -38,6 +38,7 @@ fn encoded_packet_capacity(packet: &WsIoPacket) -> usize {
 }
 
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum WsIoPacketCodec {
     #[cfg(feature = "packet-codec-cbor")]
     #[debug("WsIoPacketCodec::Cbor")]

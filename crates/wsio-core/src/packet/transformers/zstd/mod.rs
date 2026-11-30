@@ -2,6 +2,8 @@ pub(super) mod context_pool;
 
 /// Configuration for the built-in zstd packet transformer.
 #[derive(Debug, Clone, Copy)]
+#[must_use]
+#[non_exhaustive]
 pub struct WsIoPacketZstdTransformerConfig {
     /// The minimum work size for running compression or decompression on Tokio's
     /// blocking pool instead of inline.
@@ -31,6 +33,28 @@ impl Default for WsIoPacketZstdTransformerConfig {
             compression_threshold: 256,
             max_decompressed_size: 16 * 1024 * 1024,
         }
+    }
+}
+
+impl WsIoPacketZstdTransformerConfig {
+    pub const fn blocking_threshold(mut self, blocking_threshold: usize) -> Self {
+        self.blocking_threshold = blocking_threshold;
+        self
+    }
+
+    pub const fn compression_level(mut self, compression_level: i32) -> Self {
+        self.compression_level = compression_level;
+        self
+    }
+
+    pub const fn compression_threshold(mut self, compression_threshold: usize) -> Self {
+        self.compression_threshold = compression_threshold;
+        self
+    }
+
+    pub const fn max_decompressed_size(mut self, max_decompressed_size: usize) -> Self {
+        self.max_decompressed_size = max_decompressed_size;
+        self
     }
 }
 

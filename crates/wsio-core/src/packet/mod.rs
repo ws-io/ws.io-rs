@@ -18,6 +18,7 @@ use crate::error::{
 
 #[repr(u8)]
 #[derive(Debug, Clone, Serialize_repr, Deserialize_repr)]
+#[non_exhaustive]
 pub enum WsIoPacketType {
     Disconnect = 0,
     Event = 1,
@@ -36,6 +37,7 @@ struct BorrowedInnerPacket<'a>(WsIoPacketType, Option<String>, #[serde(borrow)] 
 struct InnerPacketRef<'a>(&'a WsIoPacketType, &'a Option<String>, &'a Option<Bytes>);
 
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct WsIoPacket {
     pub data: Option<Bytes>,
     pub key: Option<String>,

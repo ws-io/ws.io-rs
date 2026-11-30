@@ -12,6 +12,8 @@ use super::compression::frame::{
 
 /// Configuration for the built-in LZ4 block packet transformer.
 #[derive(Debug, Clone, Copy)]
+#[must_use]
+#[non_exhaustive]
 pub struct WsIoPacketLz4TransformerConfig {
     /// The minimum work size for running compression or decompression on Tokio's
     /// blocking pool instead of inline.
@@ -36,6 +38,23 @@ impl Default for WsIoPacketLz4TransformerConfig {
             compression_threshold: 256,
             max_decompressed_size: 16 * 1024 * 1024,
         }
+    }
+}
+
+impl WsIoPacketLz4TransformerConfig {
+    pub const fn blocking_threshold(mut self, blocking_threshold: usize) -> Self {
+        self.blocking_threshold = blocking_threshold;
+        self
+    }
+
+    pub const fn compression_threshold(mut self, compression_threshold: usize) -> Self {
+        self.compression_threshold = compression_threshold;
+        self
+    }
+
+    pub const fn max_decompressed_size(mut self, max_decompressed_size: usize) -> Self {
+        self.max_decompressed_size = max_decompressed_size;
+        self
     }
 }
 
