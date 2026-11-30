@@ -40,6 +40,8 @@ use crate::error::{
     WsIoTransformerOperation,
 };
 
+const MIN_FRAME_CAPACITY_SAVINGS: usize = 4 * 1024;
+
 #[inline]
 fn decode_error(error: impl Into<WsIoBoxError>) -> WsIoError {
     WsIoError::transformer(WsIoTransformerOperation::Decode)(error)
@@ -176,6 +178,12 @@ impl WsIoPacketCompressionTransformer {
                 output.truncate(COMPRESSION_FRAME_HEADER_SIZE);
                 output.extend_from_slice(&bytes);
                 WsIoPacketCompressionFrameHeader::set_compressed_flag(&mut output, false);
+            }
+
+            // Queued frames retain the compressor's allocation for as long as any sender holds a clone.
+            let spare = output.capacity() - output.len();
+            if spare >= MIN_FRAME_CAPACITY_SAVINGS {
+                return Ok(output.into_boxed_slice().into());
             }
 
             Ok(output.into())
