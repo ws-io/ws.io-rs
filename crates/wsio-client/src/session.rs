@@ -77,7 +77,6 @@ pub struct WsIoClientSession {
     handshake_timeout_task: TaskSlot,
     message_tx: tokio::sync::mpsc::Sender<Message>,
     pending_event_budget: PendingEventBudget,
-    ping_task: TaskSlot,
     reached_ready: AtomicBool,
     run: Arc<WsIoClientRun>,
     runtime: Arc<WsIoClientRuntime>,
@@ -113,7 +112,6 @@ impl WsIoClientSession {
                 handshake_timeout_task: parking_lot::Mutex::new(None),
                 message_tx,
                 pending_event_budget,
-                ping_task: parking_lot::Mutex::new(None),
                 reached_ready: AtomicBool::new(false),
                 run,
                 runtime,
@@ -263,7 +261,6 @@ impl WsIoClientSession {
         }
 
         abort_task(&self.handshake_timeout_task);
-        abort_task(&self.ping_task);
 
         // Runs inside the reconnect loop, so a panicking handler must not end that loop.
         if let Some(on_session_close_handler) = &self.runtime.config.on_session_close_handler {
@@ -307,11 +304,13 @@ impl WsIoClientSession {
     }
 
     pub(super) async fn reserve_event_slot(&self) -> Option<tokio::sync::mpsc::Permit<'_, Message>> {
-        if self.is_ready() {
-            self.message_tx.reserve().await.ok()
-        } else {
-            None
+        if !self.is_ready() {
+            return None;
         }
+
+        let permit = self.message_tx.reserve().await.ok()?;
+        // The session can begin closing while the outgoing queue is full.
+        self.is_ready().then_some(permit)
     }
 
     pub(super) async fn handle_incoming_packet(self: &Arc<Self>, encoded_packet: Bytes) -> WsIoResult<()> {
@@ -356,7 +355,7 @@ impl WsIoClientSession {
         }));
     }
 
-    pub(super) fn init(self: &Arc<Self>) {
+    pub(super) fn start_init_timeout(self: &Arc<Self>) {
         #[cfg(feature = "tracing")]
         tracing::debug!("client session awaiting server init packet");
         self.start_handshake_timeout(
@@ -364,23 +363,21 @@ impl WsIoClientSession {
             self.runtime.config.init_packet_timeout,
             "init",
         );
+    }
 
-        let session = Arc::clone(self);
-        *self.ping_task.lock() = Some(tokio::task::spawn(async move {
-            loop {
-                sleep(session.runtime.config.ping_interval).await;
-                if session
-                    .send_message(Message::Binary(Bytes::from_static(&[0x01])))
-                    .await
-                    .is_err()
-                {
-                    #[cfg(feature = "tracing")]
-                    tracing::warn!("failed to send client heartbeat; closing session");
-                    session.close();
-                    break;
-                }
+    pub(super) async fn send_heartbeats(&self) {
+        loop {
+            sleep(self.runtime.config.ping_interval).await;
+            if self
+                .send_message(Message::Binary(Bytes::from_static(&[0x01])))
+                .await
+                .is_err()
+            {
+                #[cfg(feature = "tracing")]
+                tracing::warn!("failed to send client heartbeat; closing session");
+                return;
             }
-        }));
+        }
     }
 
     pub(super) fn start_event_dispatcher(
@@ -525,7 +522,7 @@ mod tests {
     }
 
     async fn ready(session: &Arc<WsIoClientSession>, messages: &mut tokio::sync::mpsc::Receiver<Message>) {
-        session.init();
+        session.start_init_timeout();
         incoming(session, WsIoPacket::new_init(None)).await.unwrap();
         let packet = decode_message(session, &messages.try_recv().unwrap()).await;
         assert!(matches!(packet.r#type, WsIoPacketType::Init));
@@ -535,7 +532,7 @@ mod tests {
     #[tokio::test]
     async fn handshake_rejects_out_of_order_packets_and_gates_events_until_ready() {
         let (session, mut messages, mut events) = new_session(|builder| builder);
-        session.init();
+        session.start_init_timeout();
         assert!(incoming(&session, WsIoPacket::new_ready()).await.is_err());
         incoming(&session, WsIoPacket::new_event("early", None)).await.unwrap();
         assert!(events.try_recv().is_err());
@@ -572,7 +569,7 @@ mod tests {
 
         for awaiting_ready in [false, true] {
             let (session, mut messages, _) = new_session(configure);
-            session.init();
+            session.start_init_timeout();
             if awaiting_ready {
                 incoming(&session, WsIoPacket::new_init(None)).await.unwrap();
                 messages.try_recv().unwrap();
@@ -615,7 +612,7 @@ mod tests {
                 )
             });
 
-            session.init();
+            session.start_init_timeout();
             let error = timeout(TEST_TIMEOUT, incoming(&session, WsIoPacket::new_init(None)))
                 .await
                 .unwrap()
@@ -659,7 +656,7 @@ mod tests {
                 })
         });
 
-        session.init();
+        session.start_init_timeout();
         let mut init = Box::pin(incoming(&session, WsIoPacket::new_init(None)));
         assert!(poll!(&mut init).is_pending());
         started_rx.try_recv().unwrap();
@@ -677,6 +674,8 @@ mod tests {
         let (session, mut messages, mut events) = new_session(|builder| builder);
         ready(&session, &mut messages).await;
         session.send_message(Message::Binary(Bytes::new())).await.unwrap();
+        let mut waiting_for_slot = Box::pin(session.reserve_event_slot());
+        assert!(poll!(&mut waiting_for_slot).is_pending());
 
         incoming(&session, WsIoPacket::new_event("first", None)).await.unwrap();
         let mut blocked = Box::pin(incoming(&session, WsIoPacket::new_event("blocked", None)));
@@ -687,8 +686,9 @@ mod tests {
         assert!(session.cancel_token.is_cancelled());
         assert_eq!(events.try_recv().unwrap().0.key.as_deref(), Some("first"));
         assert!(events.try_recv().is_err());
+        messages.try_recv().unwrap();
+        assert!(timeout(TEST_TIMEOUT, waiting_for_slot).await.unwrap().is_none());
         timeout(TEST_TIMEOUT, session.cleanup()).await.unwrap();
-        assert!(session.ping_task.lock().is_none());
     }
 
     #[tokio::test]
@@ -778,7 +778,6 @@ mod tests {
 
         assert_eq!(closes.load(Ordering::SeqCst), 1);
         assert!(session.event_dispatcher_task.lock().is_none());
-        assert!(session.ping_task.lock().is_none());
         assert_eq!(session.state.get(), SessionState::Closed);
     }
 
@@ -822,7 +821,7 @@ mod tests {
                 })
         });
 
-        session.init();
+        session.start_init_timeout();
         incoming(
             &session,
             WsIoPacket::new_init(Some(session.runtime.config.packet_codec.encode_data(&7_u32).unwrap())),
@@ -861,10 +860,10 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn cleanup_aborts_pending_handshake_watchdogs_and_ping_task() {
+    async fn cleanup_aborts_pending_handshake_watchdogs() {
         for awaiting_ready in [false, true] {
             let (session, mut messages, _) = new_session(|builder| builder);
-            session.init();
+            session.start_init_timeout();
             if awaiting_ready {
                 incoming(&session, WsIoPacket::new_init(None)).await.unwrap();
                 messages.try_recv().unwrap();
@@ -873,15 +872,12 @@ mod tests {
             let watchdog = &session.handshake_timeout_task;
 
             let watchdog_abort = watchdog.lock().as_ref().unwrap().abort_handle();
-            let ping_abort = session.ping_task.lock().as_ref().unwrap().abort_handle();
             assert!(!watchdog_abort.is_finished());
-            assert!(!ping_abort.is_finished());
             session.cleanup().await;
             assert!(watchdog.lock().is_none());
-            assert!(session.ping_task.lock().is_none());
             // abort_task requests cancellation; it does not promise to join.
             timeout(TEST_TIMEOUT, async {
-                while !watchdog_abort.is_finished() || !ping_abort.is_finished() {
+                while !watchdog_abort.is_finished() {
                     tokio::task::yield_now().await;
                 }
             })

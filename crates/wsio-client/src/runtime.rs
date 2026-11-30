@@ -311,7 +311,7 @@ impl WsIoClientRuntime {
         tracing::debug!("WebSocket connection established");
 
         let (session, message_rx, event_queue_rx) = WsIoClientSession::new(Arc::clone(self), Arc::clone(run));
-        session.init();
+        session.start_init_timeout();
         session.start_event_dispatcher(event_queue_rx);
 
         // Publish the session before transport tasks can signal readiness.
@@ -357,8 +357,10 @@ impl WsIoClientRuntime {
 
         let session_cancel_token = session.cancel_token();
         select! {
+            biased;
             () = cancel_token.cancelled() => {},
             () = session_cancel_token.cancelled() => {},
+            () = session.send_heartbeats() => {},
         }
 
         session.close();
@@ -747,21 +749,37 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let client = WsIoClient::builder(format!("ws://{address}/test"))
             .unwrap()
+            .ping_interval(Duration::from_millis(20))
             .reconnect_delay(Duration::ZERO)
             .build()
             .unwrap();
 
         timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
         let mut server = accept(&listener).await;
+        for _ in 0..2 {
+            let heartbeat = timeout(TEST_TIMEOUT, server.next()).await.unwrap().unwrap().unwrap();
+            assert_eq!(heartbeat, Message::Binary(Bytes::from_static(&[0x01])));
+        }
+
+        assert!(!client.is_session_ready());
+
         send_packet(&mut server, &client, &WsIoPacket::new_disconnect()).await;
-        // Reading lets the server answer the client's Close so shutdown is not left to the timeout.
-        let drain = tokio::task::spawn(async move { while let Some(Ok(_)) = server.next().await {} });
+        // Continue reading after Close to flush Tungstenite's reply.
+        let drain = tokio::task::spawn(async move {
+            let mut received_close = false;
+            while let Some(Ok(message)) = server.next().await {
+                received_close |= message.is_close();
+            }
+
+            received_close
+        });
+
         timeout(TEST_TIMEOUT, client.cancel_token().cancelled()).await.unwrap();
 
         // Joins the disconnect started by the packet.
         timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
         assert!(client.emit::<()>("after", None).await.is_err());
-        timeout(TEST_TIMEOUT, drain).await.unwrap().unwrap();
+        assert!(timeout(TEST_TIMEOUT, drain).await.unwrap().unwrap());
     }
 
     #[tokio::test]
