@@ -3,19 +3,20 @@ use std::{
         Any,
         TypeId,
     },
-    collections::hash_map::Entry,
     fmt,
     fmt::{
         Debug as FmtDebug,
         Formatter,
     },
     iter::once,
+    mem,
     panic::AssertUnwindSafe,
     pin::Pin,
     sync::{
         Arc,
         LazyLock,
         atomic::{
+            AtomicBool,
             AtomicU32,
             Ordering,
         },
@@ -30,9 +31,12 @@ use serde::de::DeserializeOwned;
 use tokio::select;
 use tokio_util::sync::CancellationToken;
 
-use crate::packet::codecs::WsIoPacketCodec;
+use crate::{
+    error::WsIoResult,
+    packet::codecs::WsIoPacketCodec,
+};
 
-type DataDecoder = fn(&[u8], &WsIoPacketCodec) -> Result<Arc<dyn Any + Send + Sync>>;
+type DataDecoder = fn(&[u8], &WsIoPacketCodec) -> WsIoResult<Arc<dyn Any + Send + Sync>>;
 type Handler<C> = Arc<
     dyn Fn(Arc<C>, Arc<dyn Any + Send + Sync>) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'static>>
         + Send
@@ -44,40 +48,33 @@ type HandlerResult = Result<Result<()>, Box<dyn Any + Send>>;
 
 static EMPTY_EVENT_DATA_ANY_ARC: LazyLock<Arc<dyn Any + Send + Sync>> = LazyLock::new(|| Arc::new(()));
 
-enum HandlerSnapshot<C> {
-    Single(Handler<C>),
-    Multiple(Vec<Handler<C>>),
-}
+/// Never empty while stored in the registry; replaced as a whole on every change so dispatch
+/// only clones the `Arc` under the read lock.
+type Handlers<C> = Arc<[(u32, Handler<C>)]>;
 
 struct EventEntry<C> {
     data_decoder: DataDecoder,
     data_type_id: TypeId,
-    handlers: parking_lot::RwLock<HashMap<u32, Handler<C>>>,
+    handlers: Handlers<C>,
 }
 
 impl<C> FmtDebug for EventEntry<C> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        let mut debug = f.debug_struct("EventEntry");
-        debug
+        f.debug_struct("EventEntry")
             .field("data_decoder", &self.data_decoder)
-            .field("data_type_id", &self.data_type_id);
-
-        match self.handlers.try_read() {
-            Some(handlers) => {
-                debug.field("handlers_len", &handlers.len());
-            },
-            None => {
-                debug.field("handlers", &"<locked>");
-            },
-        }
-
-        debug.finish()
+            .field("data_type_id", &self.data_type_id)
+            .field("handlers_len", &self.handlers.len())
+            .finish()
     }
 }
 
+/// Removed handlers are dropped after the lock is released, so a captured value whose `Drop`
+/// calls back into the registry cannot deadlock.
 #[derive(Debug)]
 pub struct WsIoEventRegistry<C: Send + Sync + 'static> {
-    event_entries: parking_lot::RwLock<HashMap<String, Arc<EventEntry<C>>>>,
+    /// Read and written only under the `event_entries` write lock, so `close` and `on` cannot race.
+    closed: AtomicBool,
+    event_entries: parking_lot::RwLock<HashMap<String, EventEntry<C>>>,
     next_handler_id: AtomicU32,
 }
 
@@ -91,6 +88,7 @@ impl<C: Send + Sync + 'static> WsIoEventRegistry<C> {
     #[inline]
     pub fn new() -> Self {
         Self {
+            closed: AtomicBool::new(false),
             event_entries: parking_lot::RwLock::new(HashMap::default()),
             next_handler_id: AtomicU32::new(0),
         }
@@ -105,8 +103,8 @@ impl<C: Send + Sync + 'static> WsIoEventRegistry<C> {
     ///
     /// # Errors
     ///
-    /// Returns a payload decoding error if the data cannot be decoded as the
-    /// registered payload type.
+    /// Returns [`WsIoError::Codec`](crate::error::WsIoError::Codec) if the data cannot be decoded
+    /// as the registered payload type.
     ///
     /// # Panics
     ///
@@ -125,55 +123,58 @@ impl<C: Send + Sync + 'static> WsIoEventRegistry<C> {
         packet_codec: &WsIoPacketCodec,
         packet_data: Option<Bytes>,
         cancel_token: &CancellationToken,
-    ) -> Result<()> {
+    ) -> WsIoResult<()> {
         let event = event.as_ref();
-        let Some(event_entry) = self.event_entries.read().get(event).cloned() else {
+        let Some((data_decoder, data_type_id, handlers)) = self.event_entries.read().get(event).map(|event_entry| {
+            (
+                event_entry.data_decoder,
+                event_entry.data_type_id,
+                Arc::clone(&event_entry.handlers),
+            )
+        }) else {
             #[cfg(feature = "tracing")]
             tracing::trace!(event, "dropping event packet without registered handlers");
             return Ok(());
         };
 
         let data = match packet_data {
-            Some(bytes) => match (event_entry.data_decoder)(&bytes, packet_codec) {
+            Some(bytes) => match data_decoder(&bytes, packet_codec) {
                 Ok(data) => data,
                 Err(err) => {
                     #[cfg(feature = "tracing")]
-                    tracing::debug!(event, error = %err, "failed to decode event packet data");
+                    tracing::debug!(
+                        event,
+                        error = &err as &(dyn std::error::Error + 'static),
+                        "failed to decode event packet data"
+                    );
                     return Err(err);
                 },
             },
-            None => EMPTY_EVENT_DATA_ANY_ARC.clone(),
-        };
-
-        let handlers = {
-            let handlers = event_entry.handlers.read();
-            let mut handler_iter = handlers.values().cloned();
-            let Some(first_handler) = handler_iter.next() else {
+            None if data_type_id == TypeId::of::<()>() => EMPTY_EVENT_DATA_ANY_ARC.clone(),
+            None => {
+                #[cfg(feature = "tracing")]
+                tracing::trace!(event, "dropping event packet without data for handlers expecting data");
                 return Ok(());
-            };
-
-            if handlers.len() == 1 {
-                HandlerSnapshot::Single(first_handler)
-            } else {
-                HandlerSnapshot::Multiple(once(first_handler).chain(handler_iter).collect())
-            }
+            },
         };
 
-        match handlers {
-            HandlerSnapshot::Single(handler) => {
+        match &*handlers {
+            [] => {},
+            [(_, handler)] => {
                 #[cfg(feature = "tracing")]
                 tracing::trace!(event, handler_count = 1, "dispatching event handlers");
 
-                if let Some(result) = run_handler(handler, ctx, data, cancel_token).await {
+                if let Some(result) = run_handler(Arc::clone(handler), ctx, data, cancel_token).await {
                     log_handler_result(event, result);
                 }
             },
-            HandlerSnapshot::Multiple(handlers) => {
+            handlers => {
                 #[cfg(feature = "tracing")]
                 tracing::trace!(event, handler_count = handlers.len(), "dispatching event handlers");
 
                 let mut handler_tasks = tokio::task::JoinSet::new();
-                for handler in handlers {
+                for (_, handler) in handlers {
+                    let handler = Arc::clone(handler);
                     let ctx = Arc::clone(&ctx);
                     let data = Arc::clone(&data);
                     let cancel_token = cancel_token.clone();
@@ -196,34 +197,61 @@ impl<C: Send + Sync + 'static> WsIoEventRegistry<C> {
         Ok(())
     }
 
+    /// Removes every handler and drops later registrations, so handlers that capture the
+    /// registry's owner cannot keep it alive after it shuts down. Dispatches already in progress
+    /// keep running their handlers.
+    #[inline]
+    pub fn close(&self) {
+        let event_entries = {
+            let mut event_entries = self.event_entries.write();
+            self.closed.store(true, Ordering::Relaxed);
+            mem::take(&mut *event_entries)
+        };
+
+        #[cfg(feature = "tracing")]
+        tracing::trace!(event_count = event_entries.len(), "closed event registry");
+        drop(event_entries);
+    }
+
     #[inline]
     pub fn off(&self, event: impl AsRef<str>) {
         let event = event.as_ref();
-        let _removed = self.event_entries.write().remove(event).is_some();
+        let removed = self.event_entries.write().remove(event);
         #[cfg(feature = "tracing")]
-        tracing::trace!(event, removed = _removed, "removed event handlers");
+        tracing::trace!(event, removed = removed.is_some(), "removed event handlers");
+        drop(removed);
     }
 
     #[inline]
     pub fn off_by_handler_id(&self, event: impl AsRef<str>, handler_id: u32) {
         let event = event.as_ref();
-        if let Some(event_entry) = self.event_entries.read().get(event) {
-            let _removed = event_entry.handlers.write().remove(&handler_id).is_some();
-
-            #[cfg(feature = "tracing")]
-            tracing::trace!(event, handler_id, removed = _removed, "removed event handler by id");
-            if !event_entry.handlers.read().is_empty() {
-                return;
-            }
-        }
-
         let mut event_entries = self.event_entries.write();
-        if event_entries
-            .get(event)
-            .is_some_and(|event_entry| event_entry.handlers.read().is_empty())
-        {
-            event_entries.remove(event);
-        }
+        let Some(event_entry) = event_entries.get_mut(event) else {
+            return;
+        };
+
+        let Some(index) = event_entry.handlers.iter().position(|(id, _)| *id == handler_id) else {
+            return;
+        };
+
+        let removed = if event_entry.handlers.len() == 1 {
+            event_entries.remove(event).map(|event_entry| event_entry.handlers)
+        } else {
+            let handlers = event_entry
+                .handlers
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != index)
+                .map(|(_, handler)| handler.clone())
+                .collect();
+
+            Some(mem::replace(&mut event_entry.handlers, handlers))
+        };
+
+        drop(event_entries);
+        #[cfg(feature = "tracing")]
+        tracing::trace!(event, handler_id, "removed event handler by id");
+        drop(removed);
     }
 
     /// # Panics
@@ -240,44 +268,57 @@ impl<C: Send + Sync + 'static> WsIoEventRegistry<C> {
         assert!(!event.is_empty(), "Event key cannot be empty");
         let data_type_id = TypeId::of::<D>();
 
-        let mut event_entries = self.event_entries.write();
-        let event_entry = match event_entries.entry(event.to_owned()) {
-            Entry::Occupied(occupied) => {
-                let event_entry = occupied.into_mut();
-                assert_eq!(
-                    event_entry.data_type_id, data_type_id,
-                    "Event '{event}' already registered with a different data type — each event name must correspond to exactly one payload type."
-                );
+        let handler: Handler<C> = Arc::new(move |connection, data| {
+            Box::pin(handler(
+                connection,
+                #[expect(
+                    clippy::expect_used,
+                    reason = "dispatch passes only this entry's decoded `D`, or `()` when `D` is `()`"
+                )]
+                data.downcast()
+                    .expect("event data type does not match the registered handler type"),
+            ))
+        });
 
-                event_entry
-            },
-            Entry::Vacant(vacant) => vacant.insert(Arc::new(EventEntry {
-                data_decoder: decode_data_as_any_arc::<D>,
-                data_type_id,
-                handlers: parking_lot::RwLock::new(HashMap::default()),
-            })),
+        let mut event_entries = self.event_entries.write();
+        let handler_id = self.next_handler_id.fetch_add(1, Ordering::Relaxed);
+        if self.closed.load(Ordering::Relaxed) {
+            drop(event_entries);
+            drop(handler);
+            return handler_id;
+        }
+
+        let previous = if let Some(event_entry) = event_entries.get_mut(event) {
+            assert_eq!(
+                event_entry.data_type_id, data_type_id,
+                "Event '{event}' already registered with a different data type — each event name must correspond to exactly one payload type."
+            );
+
+            let handlers = event_entry
+                .handlers
+                .iter()
+                .cloned()
+                .chain(once((handler_id, handler)))
+                .collect();
+
+            Some(mem::replace(&mut event_entry.handlers, handlers))
+        } else {
+            event_entries.insert(
+                event.to_owned(),
+                EventEntry {
+                    data_decoder: decode_data_as_any_arc::<D>,
+                    data_type_id,
+                    handlers: Arc::new([(handler_id, handler)]),
+                },
+            );
+
+            None
         };
 
-        let handler_id = self.next_handler_id.fetch_add(1, Ordering::Relaxed);
-
+        drop(event_entries);
         #[cfg(feature = "tracing")]
         tracing::trace!(event, handler_id, "registered event handler");
-        event_entry.handlers.write().insert(
-            handler_id,
-            Arc::new(move |connection, data| {
-                if (*data).type_id() != data_type_id {
-                    return Box::pin(async { Ok(()) });
-                }
-
-                Box::pin(handler(
-                    connection,
-                    #[expect(clippy::expect_used, reason = "the type id was checked above")]
-                    data.downcast()
-                        .expect("data type id matched handler registration but Arc::downcast failed"),
-                ))
-            }),
-        );
-
+        drop(previous);
         handler_id
     }
 }
@@ -286,7 +327,7 @@ impl<C: Send + Sync + 'static> WsIoEventRegistry<C> {
 fn decode_data_as_any_arc<D: DeserializeOwned + Send + Sync + 'static>(
     bytes: &[u8],
     packet_codec: &WsIoPacketCodec,
-) -> Result<Arc<dyn Any + Send + Sync>> {
+) -> WsIoResult<Arc<dyn Any + Send + Sync>> {
     Ok(Arc::new(packet_codec.decode_data::<D>(bytes)?))
 }
 
@@ -335,9 +376,15 @@ mod tests {
     use tokio::time::timeout;
 
     use super::*;
-    use crate::test_support::{
-        TEST_TIMEOUT,
-        park_until_dropped,
+    use crate::{
+        error::{
+            WsIoCodecOperation,
+            WsIoError,
+        },
+        test_support::{
+            TEST_TIMEOUT,
+            park_until_dropped,
+        },
     };
 
     async fn dispatch<C: Send + Sync + 'static>(
@@ -345,7 +392,7 @@ mod tests {
         ctx: Arc<C>,
         data: Option<Bytes>,
         cancel: &CancellationToken,
-    ) -> Result<()> {
+    ) -> WsIoResult<()> {
         registry
             .dispatch_event_packet(ctx, "e", &WsIoPacketCodec::Msgpack, data, cancel)
             .await
@@ -396,11 +443,13 @@ mod tests {
         assert_eq!(count.load(Ordering::SeqCst), 10);
         dispatch(&registry, Arc::clone(&count), None, &cancel).await.unwrap();
 
-        assert!(
-            dispatch(&registry, Arc::clone(&count), Some(Bytes::new()), &cancel)
-                .await
-                .is_err()
-        );
+        assert!(matches!(
+            dispatch(&registry, Arc::clone(&count), Some(Bytes::new()), &cancel).await,
+            Err(WsIoError::Codec {
+                operation: WsIoCodecOperation::DecodeData,
+                ..
+            })
+        ));
 
         assert_eq!(count.load(Ordering::SeqCst), 10);
         registry.off("e");
@@ -408,6 +457,25 @@ mod tests {
             .await
             .unwrap();
 
+        assert_eq!(count.load(Ordering::SeqCst), 10);
+        registry.on("e", async move |ctx, _: Arc<()>| {
+            ctx.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        });
+
+        registry.close();
+        let captured = Arc::new(());
+        let captured_weak = Arc::downgrade(&captured);
+        registry.on("e", move |ctx: Arc<AtomicUsize>, _: Arc<()>| {
+            let _captured = Arc::clone(&captured);
+            async move {
+                ctx.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        });
+
+        assert!(captured_weak.upgrade().is_none());
+        dispatch(&registry, Arc::clone(&count), None, &cancel).await.unwrap();
         assert_eq!(count.load(Ordering::SeqCst), 10);
     }
 

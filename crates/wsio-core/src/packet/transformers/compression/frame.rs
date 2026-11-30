@@ -6,6 +6,11 @@ use anyhow::{
 };
 use bytes::Bytes;
 
+use crate::error::{
+    WsIoError,
+    WsIoResult,
+};
+
 const COMPRESSION_ALGORITHM_MASK: u8 = 0x1e;
 const COMPRESSION_ALGORITHM_SHIFT: u8 = 1;
 const COMPRESSED_FLAG_MASK: u8 = 1;
@@ -35,12 +40,15 @@ impl WsIoPacketCompressionFrameHeader {
         algorithm: WsIoPacketCompressionAlgorithm,
         compressed: bool,
         original_length: usize,
-    ) -> Result<Self> {
+    ) -> WsIoResult<Self> {
         Ok(Self {
             algorithm,
             compressed,
-            original_length: u32::try_from(original_length)
-                .map_err(|_| anyhow!("packet is too large for the ws.io compression frame"))?,
+            original_length: u32::try_from(original_length).map_err(|_| WsIoError::MessageTooLarge {
+                limit: u32::MAX as usize,
+                limit_name: "the ws.io compression frame length limit",
+                size: original_length,
+            })?,
         })
     }
 

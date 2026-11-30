@@ -1,16 +1,20 @@
 use std::{
+    iter,
     sync::Arc,
     time::Duration,
 };
 
-use anyhow::{
-    Result,
-    anyhow,
-    ensure,
+use futures_util::{
+    Sink,
+    SinkExt,
 };
 use tokio::{
     select,
-    sync::Semaphore,
+    sync::{
+        OwnedSemaphorePermit,
+        Semaphore,
+        mpsc,
+    },
     time::timeout,
 };
 use tungstenite::{
@@ -18,11 +22,20 @@ use tungstenite::{
     protocol::WebSocketConfig,
 };
 
-use crate::packet::{
-    WsIoPacket,
-    codecs::WsIoPacketCodec,
-    transformers::WsIoPacketTransformer,
+use crate::{
+    error::{
+        WsIoError,
+        WsIoResult,
+    },
+    packet::{
+        WsIoPacket,
+        codecs::WsIoPacketCodec,
+        transformers::WsIoPacketTransformer,
+    },
 };
+
+/// Bounds how long a flush can be deferred while more messages are already queued.
+const WRITE_BATCH_SIZE: usize = 64;
 
 enum CompletedWebSocketTask {
     Read,
@@ -36,6 +49,12 @@ pub const DEFAULT_CHANNEL_CAPACITY: usize = 2048;
 
 /// Default maximum outgoing Binary payload size after packet transformation, excluding frame headers.
 pub const DEFAULT_MAX_OUTGOING_MESSAGE_SIZE: usize = 2 * 1024 * 1024;
+
+/// Default per-connection byte budget of [`PendingEventBudget`].
+///
+/// Four default-sized maximum messages (16 MiB each), so a burst of large events still pipelines
+/// while a slow handler stops further reads.
+pub const DEFAULT_MAX_PENDING_EVENT_BYTES: usize = 64 * 1024 * 1024;
 
 /// Write-buffer bytes reserved beyond an outgoing payload: the maximum masked frame header (14 bytes)
 /// plus room for queued control frames.
@@ -57,23 +76,67 @@ pub fn default_websocket_config() -> WebSocketConfig {
 ///
 /// # Errors
 ///
-/// Returns an error if encoding or transformation fails, or the transformed bytes exceed
-/// `max_outgoing_message_size`.
+/// Returns [`WsIoError::MessageTooLarge`] if the transformed bytes exceed `max_outgoing_message_size`.
 pub async fn encode_packet_to_message(
     packet_codec: &WsIoPacketCodec,
     packet_transformer: &WsIoPacketTransformer,
     max_outgoing_message_size: usize,
     packet: &WsIoPacket,
-) -> Result<Arc<Message>> {
+) -> WsIoResult<Message> {
     let bytes = packet_codec.encode(packet)?;
     let bytes = packet_transformer.encode(bytes).await?;
-    ensure!(
-        bytes.len() <= max_outgoing_message_size,
-        "outgoing message exceeds max_outgoing_message_size ({} > {max_outgoing_message_size} bytes)",
-        bytes.len()
-    );
+    if bytes.len() > max_outgoing_message_size {
+        return Err(WsIoError::MessageTooLarge {
+            limit: max_outgoing_message_size,
+            limit_name: "max_outgoing_message_size",
+            size: bytes.len(),
+        });
+    }
 
-    Ok(Arc::new(Message::Binary(bytes)))
+    Ok(Message::Binary(bytes))
+}
+
+/// Writes queued messages until the channel closes, a write fails, or a Close frame is sent.
+///
+/// Messages already queued are fed without flushing, up to a batch, and flushed once, which saves a
+/// write per message under load. Feeding without flushing is safe: tungstenite writes its buffer out
+/// once it exceeds `write_buffer_size`, and a blocked write makes the next `poll_ready` drain it, so
+/// each feed starts with at most `write_buffer_size` buffered bytes, which
+/// [`validate_transport_config`] leaves room for. Messages are taken one at a time, so a slow socket
+/// keeps the channel full and backpressure reaches producers as without batching. Messages queued
+/// behind a Close frame are discarded.
+pub async fn write_websocket_messages<W>(mut message_rx: mpsc::Receiver<Message>, mut writer: W)
+where
+    W: Sink<Message> + Unpin,
+{
+    while let Some(first) = message_rx.recv().await {
+        // `take` bounds how many messages leave the channel, so nothing is dequeued past the batch.
+        let batch = iter::once(first)
+            .chain(iter::from_fn(|| message_rx.try_recv().ok()))
+            .take(WRITE_BATCH_SIZE);
+
+        for message in batch {
+            let is_close = matches!(message, Message::Close(_));
+            if writer.feed(message).await.is_err() {
+                #[cfg(feature = "tracing")]
+                tracing::debug!("WebSocket write task failed to send message");
+                return;
+            }
+
+            if is_close {
+                #[cfg(feature = "tracing")]
+                tracing::debug!("WebSocket write task sent close frame");
+                let _ = writer.close().await;
+                return;
+            }
+        }
+
+        if writer.flush().await.is_err() {
+            #[cfg(feature = "tracing")]
+            tracing::debug!("WebSocket write task failed to flush messages");
+            return;
+        }
+    }
 }
 
 /// Waits for either transport task to finish, then aborts and joins the other.
@@ -115,7 +178,47 @@ pub async fn shutdown_websocket_stream_tasks(
     }
 }
 
-/// Validates channel capacity and the outgoing WebSocket buffer limits.
+/// A received event queued for dispatch with its [`PendingEventBudget`] charge.
+pub type PendingEvent = (WsIoPacket, OwnedSemaphorePermit);
+
+/// Per-connection byte budget for received events waiting in the dispatch queue.
+///
+/// Each event is charged the length of the codec input (the transformer output), held until its
+/// dispatch finishes or it is dropped. This bounds the backlog, not exact memory: the decoded key
+/// and any data a custom codec expands are allocated outside the charge. An event larger than the budget is charged the
+/// whole budget, so it waits for all others and blocks later ones while queued. The read loop awaits
+/// [`Self::acquire`], so an exhausted budget stops reading the socket.
+#[derive(Debug)]
+pub struct PendingEventBudget {
+    max_bytes: u32,
+    semaphore: Arc<Semaphore>,
+}
+
+impl PendingEventBudget {
+    /// `max_bytes` above `u32::MAX` is clamped; [`validate_transport_config`] rejects such values earlier.
+    pub fn new(max_bytes: usize) -> Self {
+        let max_bytes = u32::try_from(max_bytes).unwrap_or(u32::MAX);
+        Self {
+            max_bytes,
+            semaphore: Arc::new(Semaphore::new(max_bytes as usize)),
+        }
+    }
+
+    /// Waits until the budget can hold `size` bytes.
+    ///
+    /// Pass the codec input length: zero-copy decoding keeps that buffer alive for as long as the
+    /// payload slice, so the payload length alone would undercount it.
+    #[expect(clippy::missing_panics_doc, reason = "the semaphore is never closed")]
+    pub async fn acquire(&self, size: usize) -> OwnedSemaphorePermit {
+        let permits = u32::try_from(size).unwrap_or(u32::MAX).min(self.max_bytes);
+        Arc::clone(&self.semaphore)
+            .acquire_many_owned(permits)
+            .await
+            .expect("pending event semaphore is never closed")
+    }
+}
+
+/// Validates channel capacity, the pending event budget, and the outgoing WebSocket buffer limits.
 ///
 /// tungstenite buffers up to `write_buffer_size` bytes before flushing, so
 /// `max_write_buffer_size` must also fit one maximum outgoing message plus
@@ -124,35 +227,45 @@ pub async fn shutdown_websocket_stream_tasks(
 ///
 /// # Errors
 ///
-/// Returns an error when a limit is out of range, too small, or overflows.
+/// Returns [`WsIoError::InvalidConfig`] when a limit is out of range, too small, or overflows.
 pub fn validate_transport_config(
     config: &WebSocketConfig,
     channel_capacity: usize,
     max_outgoing_message_size: usize,
-) -> Result<()> {
-    ensure!(
-        channel_capacity > 0 && channel_capacity <= Semaphore::MAX_PERMITS,
-        "channel_capacity must be between 1 and {}",
-        Semaphore::MAX_PERMITS
-    );
+    max_pending_event_bytes: usize,
+) -> WsIoResult<()> {
+    if channel_capacity == 0 || channel_capacity > Semaphore::MAX_PERMITS {
+        return Err(WsIoError::invalid_config(format!(
+            "channel_capacity must be between 1 and {}",
+            Semaphore::MAX_PERMITS
+        )));
+    }
 
-    ensure!(
-        max_outgoing_message_size > 0,
-        "max_outgoing_message_size must be greater than zero"
-    );
+    if max_pending_event_bytes == 0 || u32::try_from(max_pending_event_bytes).is_err() {
+        return Err(WsIoError::invalid_config(format!(
+            "max_pending_event_bytes must be between 1 and {}",
+            u32::MAX
+        )));
+    }
+
+    if max_outgoing_message_size == 0 {
+        return Err(WsIoError::invalid_config(
+            "max_outgoing_message_size must be greater than zero",
+        ));
+    }
 
     let required = config
         .write_buffer_size
         .checked_add(max_outgoing_message_size)
         .and_then(|size| size.checked_add(OUTGOING_FRAME_OVERHEAD))
-        .ok_or_else(|| anyhow!("outgoing WebSocket buffer size calculation overflowed"))?;
+        .ok_or_else(|| WsIoError::invalid_config("outgoing WebSocket buffer size calculation overflowed"))?;
 
-    ensure!(
-        config.max_write_buffer_size >= required,
-        "websocket_config.max_write_buffer_size ({}) must be at least {required} bytes for write_buffer_size ({}) and max_outgoing_message_size ({max_outgoing_message_size})",
-        config.max_write_buffer_size,
-        config.write_buffer_size
-    );
+    if config.max_write_buffer_size < required {
+        return Err(WsIoError::invalid_config(format!(
+            "websocket_config.max_write_buffer_size ({}) must be at least {required} bytes for write_buffer_size ({}) and max_outgoing_message_size ({max_outgoing_message_size})",
+            config.max_write_buffer_size, config.write_buffer_size
+        )));
+    }
 
     Ok(())
 }
@@ -162,6 +275,39 @@ mod tests {
     use bytes::Bytes;
 
     use super::*;
+
+    #[tokio::test]
+    async fn writer_delivers_every_message_across_batches_and_stops_at_close() {
+        let binary = |index: u8| Message::Binary(Bytes::from(vec![index]));
+        for close_at in [None, Some(WRITE_BATCH_SIZE)] {
+            let (message_tx, message_rx) = mpsc::channel(WRITE_BATCH_SIZE * 2);
+            let total = u8::try_from(WRITE_BATCH_SIZE + 2).unwrap();
+            for index in 0..total {
+                let message = if close_at == Some(usize::from(index)) {
+                    Message::Close(None)
+                } else {
+                    binary(index)
+                };
+
+                message_tx.send(message).await.unwrap();
+            }
+
+            drop(message_tx);
+            let mut written = Vec::new();
+            write_websocket_messages(message_rx, &mut written).await;
+            let expected: Vec<_> = match close_at {
+                None => (0..total).map(binary).collect(),
+                Some(close_at) => (0..total)
+                    .take(close_at)
+                    .map(binary)
+                    .chain(iter::once(Message::Close(None)))
+                    .collect(),
+            };
+
+            assert_eq!(written, expected, "close at {close_at:?}");
+        }
+    }
+
     #[cfg(feature = "packet-transformer-zstd")]
     use crate::packet::transformers::zstd::WsIoPacketZstdTransformerConfig;
     use crate::test_support::{
@@ -224,19 +370,33 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn oversized_pending_event_takes_the_whole_budget_instead_of_waiting_forever() {
+        let budget = PendingEventBudget::new(4);
+        let oversized = budget.acquire(16).await;
+        let mut next = Box::pin(budget.acquire(1));
+        assert!(futures_util::poll!(&mut next).is_pending());
+        drop(oversized);
+        let _next = timeout(TEST_TIMEOUT, next).await.unwrap();
+    }
+
     #[test]
     fn config_validation_rejects_invalid_capacities_sizes_and_overflow() {
         let required = 8 + 16 + OUTGOING_FRAME_OVERHEAD;
         let max_capacity = Semaphore::MAX_PERMITS;
-        for (channel_capacity, write_buffer_size, max_write_buffer_size, max_outgoing_message_size, error) in [
-            (1, 8, required, 16, None),
-            (max_capacity, 8, required, 16, None),
-            (0, 8, required, 16, Some("channel_capacity")),
-            (max_capacity + 1, 8, required, 16, Some("channel_capacity")),
-            (1, 8, required, 0, Some("greater than zero")),
-            (1, 8, required - 1, 16, Some("must be at least")),
-            (1, 1, usize::MAX, usize::MAX, Some("overflowed")),
+        let max_pending = u32::MAX as usize;
+        for (channel_capacity, pending, write_buffer_size, max_write_buffer_size, max_outgoing_message_size, error) in [
+            (1, 1, 8, required, 16, None),
+            (max_capacity, max_pending, 8, required, 16, None),
+            (0, 1, 8, required, 16, Some("channel_capacity")),
+            (max_capacity + 1, 1, 8, required, 16, Some("channel_capacity")),
+            (1, 0, 8, required, 16, Some("max_pending_event_bytes")),
+            (1, max_pending + 1, 8, required, 16, Some("max_pending_event_bytes")),
+            (1, 1, 8, required, 0, Some("greater than zero")),
+            (1, 1, 8, required - 1, 16, Some("must be at least")),
+            (1, 1, 1, usize::MAX, usize::MAX, Some("overflowed")),
             (
+                1,
                 1,
                 0,
                 usize::MAX,
@@ -247,10 +407,13 @@ mod tests {
             let mut config = default_websocket_config();
             config.write_buffer_size = write_buffer_size;
             config.max_write_buffer_size = max_write_buffer_size;
-            let result = validate_transport_config(&config, channel_capacity, max_outgoing_message_size);
+            let result = validate_transport_config(&config, channel_capacity, max_outgoing_message_size, pending);
             match error {
                 None => result.unwrap(),
-                Some(error) => assert!(result.unwrap_err().to_string().contains(error), "{error}"),
+                Some(error) => assert!(
+                    matches!(result, Err(WsIoError::InvalidConfig { message, .. }) if message.contains(error)),
+                    "{error}"
+                ),
             }
         }
     }
@@ -264,9 +427,18 @@ mod tests {
         for limit in [wire.len() - 1, wire.len(), wire.len() + 1] {
             let result = encode_packet_to_message(&WsIoPacketCodec::Msgpack, &transformer, limit, &packet).await;
             if limit < wire.len() {
-                assert!(result.unwrap_err().to_string().contains("max_outgoing_message_size"));
+                assert!(
+                    matches!(
+                        result,
+                        Err(WsIoError::MessageTooLarge {
+                            limit_name: "max_outgoing_message_size",
+                            ..
+                        })
+                    ),
+                    "{limit}"
+                );
             } else {
-                assert_eq!(*result.unwrap(), Message::Binary(Bytes::copy_from_slice(&wire)));
+                assert_eq!(result.unwrap(), Message::Binary(Bytes::copy_from_slice(&wire)));
             }
         }
     }
@@ -290,11 +462,11 @@ mod tests {
             .await
             .unwrap();
 
-        let Message::Binary(wire) = message.as_ref() else {
+        let Message::Binary(wire) = message else {
             panic!("expected binary message")
         };
 
         assert!(wire.len() <= 64);
-        assert_eq!(transformer.decode(wire.clone()).await.unwrap(), encoded);
+        assert_eq!(transformer.decode(wire).await.unwrap(), encoded);
     }
 }

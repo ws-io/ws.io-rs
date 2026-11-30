@@ -7,7 +7,6 @@ use std::{
     sync::Arc,
 };
 
-use anyhow::Result;
 use bytes::Bytes;
 
 #[cfg(any(feature = "packet-transformer-lz4", feature = "packet-transformer-zstd"))]
@@ -25,6 +24,11 @@ use self::custom::WsIoPacketCustomTransformer;
 use self::lz4::WsIoPacketLz4TransformerConfig;
 #[cfg(feature = "packet-transformer-zstd")]
 use self::zstd::WsIoPacketZstdTransformerConfig;
+use crate::error::{
+    WsIoError,
+    WsIoResult,
+    WsIoTransformerOperation,
+};
 
 #[derive(Clone, Default)]
 enum WsIoPacketTransformerKind {
@@ -77,15 +81,19 @@ impl WsIoPacketTransformer {
     ///
     /// # Errors
     ///
-    /// Propagates custom transformer errors. Built-in compression rejects malformed
-    /// frames, other algorithms, and original lengths above `max_decompressed_size`.
-    pub async fn decode(&self, bytes: Bytes) -> Result<Bytes> {
+    /// Custom transformer errors and malformed built-in frames or other algorithms are
+    /// [`WsIoError::Transformer`]; built-in original lengths above `max_decompressed_size` are
+    /// [`WsIoError::MessageTooLarge`].
+    pub async fn decode(&self, bytes: Bytes) -> WsIoResult<Bytes> {
         match &self.kind {
             WsIoPacketTransformerKind::Noop => Ok(bytes),
 
             #[cfg(any(feature = "packet-transformer-lz4", feature = "packet-transformer-zstd"))]
             WsIoPacketTransformerKind::Compression(transformer) => transformer.decode(bytes).await,
-            WsIoPacketTransformerKind::Custom(transformer) => transformer.decode(&bytes).await,
+            WsIoPacketTransformerKind::Custom(transformer) => transformer
+                .decode(&bytes)
+                .await
+                .map_err(WsIoError::transformer(WsIoTransformerOperation::Decode)),
         }
     }
 
@@ -93,15 +101,18 @@ impl WsIoPacketTransformer {
     ///
     /// # Errors
     ///
-    /// Propagates custom transformer errors. Built-in compression rejects input
-    /// above `max_decompressed_size` or `u32::MAX` bytes.
-    pub async fn encode(&self, bytes: Bytes) -> Result<Bytes> {
+    /// Custom transformer errors are [`WsIoError::Transformer`]; built-in input above
+    /// `max_decompressed_size` or `u32::MAX` bytes is [`WsIoError::MessageTooLarge`].
+    pub async fn encode(&self, bytes: Bytes) -> WsIoResult<Bytes> {
         match &self.kind {
             WsIoPacketTransformerKind::Noop => Ok(bytes),
 
             #[cfg(any(feature = "packet-transformer-lz4", feature = "packet-transformer-zstd"))]
             WsIoPacketTransformerKind::Compression(transformer) => transformer.encode(bytes).await,
-            WsIoPacketTransformerKind::Custom(transformer) => transformer.encode(&bytes).await,
+            WsIoPacketTransformerKind::Custom(transformer) => transformer
+                .encode(&bytes)
+                .await
+                .map_err(WsIoError::transformer(WsIoTransformerOperation::Encode)),
         }
     }
 
@@ -145,23 +156,25 @@ mod tests {
             b"data"
         );
 
-        assert_eq!(
-            transformer
-                .encode(Bytes::from_static(b"large"))
-                .await
-                .unwrap_err()
-                .to_string(),
-            "custom input too large"
-        );
+        for (result, expected_operation, expected_source) in [
+            (
+                transformer.encode(Bytes::from_static(b"large")).await,
+                WsIoTransformerOperation::Encode,
+                "custom input too large",
+            ),
+            (
+                transformer.decode(Bytes::from_static(b"wrong")).await,
+                WsIoTransformerOperation::Decode,
+                "invalid custom tag",
+            ),
+        ] {
+            let WsIoError::Transformer { operation, source } = result.unwrap_err() else {
+                panic!("expected a transformer error")
+            };
 
-        assert_eq!(
-            transformer
-                .decode(Bytes::from_static(b"wrong"))
-                .await
-                .unwrap_err()
-                .to_string(),
-            "invalid custom tag"
-        );
+            assert_eq!(operation, expected_operation);
+            assert_eq!(source.to_string(), expected_source);
+        }
     }
 
     #[cfg(feature = "packet-transformer-zstd")]

@@ -1,7 +1,3 @@
-use anyhow::{
-    Result,
-    bail,
-};
 use bytes::Bytes;
 use serde::{
     Deserialize,
@@ -10,6 +6,11 @@ use serde::{
 use serde_repr::{
     Deserialize_repr,
     Serialize_repr,
+};
+
+use crate::error::{
+    WsIoError,
+    WsIoResult,
 };
 
 pub mod codecs;
@@ -26,6 +27,10 @@ pub enum WsIoPacketType {
 
 #[derive(Deserialize)]
 struct InnerPacket(WsIoPacketType, Option<String>, Option<Bytes>);
+
+/// Only deserializers that hand out borrowed bytes (slice-based ones) can produce this.
+#[derive(Deserialize)]
+struct BorrowedInnerPacket<'a>(WsIoPacketType, Option<String>, #[serde(borrow)] Option<&'a [u8]>);
 
 #[derive(Serialize)]
 struct InnerPacketRef<'a>(&'a WsIoPacketType, &'a Option<String>, &'a Option<Bytes>);
@@ -47,13 +52,20 @@ impl WsIoPacket {
     }
 
     #[inline]
-    pub(self) fn from_inner(inner: InnerPacket) -> Result<Self> {
+    pub(self) fn from_inner(inner: InnerPacket) -> WsIoResult<Self> {
         let InnerPacket(r#type, key, data) = inner;
         if matches!(&r#type, WsIoPacketType::Event) && key.as_deref().is_none_or(str::is_empty) {
-            bail!("Event packet missing key");
+            return Err(WsIoError::Protocol("Event packet missing key".to_owned()));
         }
 
         Ok(Self { data, key, r#type })
+    }
+
+    /// `inner` must have been deserialized from `bytes`, so its payload slice can be shared instead of copied.
+    #[inline]
+    pub(self) fn from_borrowed_inner(inner: BorrowedInnerPacket<'_>, bytes: &Bytes) -> WsIoResult<Self> {
+        let BorrowedInnerPacket(r#type, key, data) = inner;
+        Self::from_inner(InnerPacket(r#type, key, data.map(|data| bytes.slice_ref(data))))
     }
 
     #[inline]

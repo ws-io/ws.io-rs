@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use anyhow::Result;
 use bytes::Bytes;
 use derive_more::Debug;
 use erased_serde::deserialize;
@@ -25,6 +24,18 @@ use self::{
     msgpack::WsIoPacketMsgpackCodec,
 };
 use super::WsIoPacket;
+use crate::error::{
+    WsIoCodecOperation,
+    WsIoError,
+    WsIoResult,
+};
+
+/// Initial buffer capacity for built-in codecs. The slack covers the array, packet type, option and
+/// length headers of msgpack, CBOR and postcard for payloads under 4 GiB.
+#[inline]
+fn encoded_packet_capacity(packet: &WsIoPacket) -> usize {
+    packet.key.as_ref().map_or(0, String::len) + packet.data.as_ref().map_or(0, Bytes::len) + 16
+}
 
 #[derive(Debug, Clone)]
 pub enum WsIoPacketCodec {
@@ -41,11 +52,14 @@ pub enum WsIoPacketCodec {
 }
 
 impl WsIoPacketCodec {
-    pub fn decode(&self, bytes: &[u8]) -> Result<WsIoPacket> {
+    /// Msgpack and postcard payloads share `bytes`' allocation instead of being copied.
+    pub fn decode(&self, bytes: &Bytes) -> WsIoResult<WsIoPacket> {
         match self {
             #[cfg(feature = "packet-codec-cbor")]
             Self::Cbor => WsIoPacketCborCodec::decode(bytes),
-            Self::Custom(codec) => codec.decode(bytes),
+            Self::Custom(codec) => codec
+                .decode(bytes)
+                .map_err(WsIoError::codec(WsIoCodecOperation::Decode)),
             Self::Msgpack => WsIoPacketMsgpackCodec::decode(bytes),
 
             #[cfg(feature = "packet-codec-postcard")]
@@ -54,13 +68,16 @@ impl WsIoPacketCodec {
     }
 
     #[inline]
-    pub fn decode_data<D: DeserializeOwned>(&self, bytes: &[u8]) -> Result<D> {
+    pub fn decode_data<D: DeserializeOwned>(&self, bytes: &[u8]) -> WsIoResult<D> {
         match self {
             #[cfg(feature = "packet-codec-cbor")]
             Self::Cbor => WsIoPacketCborCodec::decode_data(bytes),
             Self::Custom(codec) => {
-                let mut deserializer = codec.decode_data(bytes)?;
-                Ok(deserialize(&mut *deserializer)?)
+                let mut deserializer = codec
+                    .decode_data(bytes)
+                    .map_err(WsIoError::codec(WsIoCodecOperation::DecodeData))?;
+
+                deserialize(&mut *deserializer).map_err(WsIoError::codec(WsIoCodecOperation::DecodeData))
             },
             Self::Msgpack => WsIoPacketMsgpackCodec::decode_data(bytes),
 
@@ -69,11 +86,13 @@ impl WsIoPacketCodec {
         }
     }
 
-    pub fn encode(&self, packet: &WsIoPacket) -> Result<Bytes> {
+    pub fn encode(&self, packet: &WsIoPacket) -> WsIoResult<Bytes> {
         match self {
             #[cfg(feature = "packet-codec-cbor")]
             Self::Cbor => WsIoPacketCborCodec::encode(packet),
-            Self::Custom(codec) => codec.encode(packet),
+            Self::Custom(codec) => codec
+                .encode(packet)
+                .map_err(WsIoError::codec(WsIoCodecOperation::Encode)),
             Self::Msgpack => WsIoPacketMsgpackCodec::encode(packet),
 
             #[cfg(feature = "packet-codec-postcard")]
@@ -82,11 +101,13 @@ impl WsIoPacketCodec {
     }
 
     #[inline]
-    pub fn encode_data<D: Serialize>(&self, data: &D) -> Result<Bytes> {
+    pub fn encode_data<D: Serialize>(&self, data: &D) -> WsIoResult<Bytes> {
         match self {
             #[cfg(feature = "packet-codec-cbor")]
             Self::Cbor => WsIoPacketCborCodec::encode_data(data),
-            Self::Custom(codec) => codec.encode_data(data),
+            Self::Custom(codec) => codec
+                .encode_data(data)
+                .map_err(WsIoError::codec(WsIoCodecOperation::EncodeData)),
             Self::Msgpack => WsIoPacketMsgpackCodec::encode_data(data),
 
             #[cfg(feature = "packet-codec-postcard")]
@@ -97,7 +118,10 @@ impl WsIoPacketCodec {
 
 #[cfg(test)]
 mod tests {
-    use anyhow::ensure;
+    use anyhow::{
+        Result,
+        ensure,
+    };
     use erased_serde::{
         Deserializer as ErasedDeserializer,
         Serialize as ErasedSerialize,
@@ -142,7 +166,7 @@ mod tests {
     fn wire_fixtures_distinguish_absent_and_empty_payload() {
         for (codec, _, absent, empty) in fixtures() {
             for (wire, data) in [(absent, None), (empty, Some(Bytes::new()))] {
-                let packet = codec.decode(wire).unwrap();
+                let packet = codec.decode(&Bytes::from_static(wire)).unwrap();
                 assert!(matches!(packet.r#type, WsIoPacketType::Event));
                 assert_eq!(packet.key.as_deref(), Some("e"));
                 assert_eq!(packet.data, data);
@@ -180,15 +204,36 @@ mod tests {
     }
 
     #[test]
+    fn decoded_payload_shares_the_input_allocation() {
+        for (codec, _, _, _) in fixtures() {
+            let wire = codec
+                .encode(&WsIoPacket::new_event("e", Some(Bytes::from_static(b"payload"))))
+                .unwrap();
+            let data = codec.decode(&wire).unwrap().data.unwrap();
+            assert_eq!(data.as_ref(), b"payload");
+            // ciborium only deserializes from readers, which cannot lend borrowed bytes.
+            #[cfg(feature = "packet-codec-cbor")]
+            if matches!(codec, WsIoPacketCodec::Cbor) {
+                continue;
+            }
+
+            assert!(wire.as_ptr_range().contains(&data.as_ptr()), "{codec:?}");
+        }
+    }
+
+    #[test]
     fn malformed_packets_and_every_truncated_fixture_are_rejected() {
         for (codec, type_index, absent, empty) in fixtures() {
             for fixture in [absent, empty] {
                 for end in 0..fixture.len() {
-                    assert!(codec.decode(&fixture[..end]).is_err(), "{codec:?}, prefix {end}");
+                    assert!(
+                        codec.decode(&Bytes::from_static(&fixture[..end])).is_err(),
+                        "{codec:?}, prefix {end}"
+                    );
                 }
             }
 
-            assert!(codec.decode(&[0xff]).is_err());
+            assert!(codec.decode(&Bytes::from_static(&[0xff])).is_err());
             assert!(codec.decode_data::<u64>(&[]).is_err());
             let payload = codec.encode_data(&"payload").unwrap();
             for end in 0..payload.len() {
@@ -202,7 +247,7 @@ mod tests {
 
             let mut invalid_type = absent.to_vec();
             invalid_type[type_index] = 7;
-            assert!(codec.decode(&invalid_type).is_err());
+            assert!(codec.decode(&invalid_type.into()).is_err());
         }
     }
 
@@ -213,12 +258,12 @@ mod tests {
     impl WsIoPacketCustomCodec for ScalarCustomCodec {
         fn decode(&self, bytes: &[u8]) -> Result<WsIoPacket> {
             ensure!(!self.fail, "custom decode failure");
-            WsIoPacketCodec::Msgpack.decode(bytes)
+            Ok(WsIoPacketCodec::Msgpack.decode(&Bytes::copy_from_slice(bytes))?)
         }
 
         fn encode(&self, packet: &WsIoPacket) -> Result<Bytes> {
             ensure!(!self.fail, "custom encode failure");
-            WsIoPacketCodec::Msgpack.encode(packet)
+            Ok(WsIoPacketCodec::Msgpack.encode(packet)?)
         }
 
         fn decode_data<'de>(&self, bytes: &'de [u8]) -> Result<Box<dyn ErasedDeserializer<'de> + 'de>> {
@@ -243,16 +288,34 @@ mod tests {
         assert_eq!(codec.decode_data::<u8>(&decoded.data.unwrap()).unwrap(), 7);
         assert!(codec.decode_data::<String>(&[7]).is_err());
         let codec = WsIoPacketCodec::Custom(Arc::new(ScalarCustomCodec { fail: true }));
-        assert_eq!(codec.encode(&packet).unwrap_err().to_string(), "custom encode failure");
-        assert_eq!(codec.decode(&[]).unwrap_err().to_string(), "custom decode failure");
-        assert_eq!(
-            codec.encode_data(&7_u8).unwrap_err().to_string(),
-            "custom payload encode failure"
-        );
+        for (result, expected_operation, expected_source) in [
+            (
+                codec.encode(&packet).map(drop),
+                WsIoCodecOperation::Encode,
+                "custom encode failure",
+            ),
+            (
+                codec.decode(&Bytes::new()).map(drop),
+                WsIoCodecOperation::Decode,
+                "custom decode failure",
+            ),
+            (
+                codec.encode_data(&7_u8).map(drop),
+                WsIoCodecOperation::EncodeData,
+                "custom payload encode failure",
+            ),
+            (
+                codec.decode_data::<u8>(&[7]).map(drop),
+                WsIoCodecOperation::DecodeData,
+                "custom payload decode failure",
+            ),
+        ] {
+            let WsIoError::Codec { operation, source } = result.unwrap_err() else {
+                panic!("expected a codec error")
+            };
 
-        assert_eq!(
-            codec.decode_data::<u8>(&[7]).unwrap_err().to_string(),
-            "custom payload decode failure"
-        );
+            assert_eq!(operation, expected_operation);
+            assert_eq!(source.to_string(), expected_source);
+        }
     }
 }

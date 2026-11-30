@@ -1,22 +1,26 @@
-use anyhow::{
-    Result,
-    ensure,
+use crate::error::{
+    WsIoError,
+    WsIoResult,
 };
 
 /// Resolves a namespace or HTTP request path to one leading `/` without repeated or trailing `/`.
 ///
 /// Empty and slash-only paths become `/`. Only ASCII letters, digits, `-`, `_`, `.`, and `/`
 /// are allowed, without `.` or `..` segments. Percent-encodings are rejected, not decoded.
-pub fn resolve_path(path: &str) -> Result<String> {
+///
+/// # Errors
+///
+/// Returns [`WsIoError::InvalidConfig`] for a rejected path.
+pub fn resolve_path(path: &str) -> WsIoResult<String> {
     let mut resolved = String::new();
     for segment in path.split('/').filter(|segment| !segment.is_empty()) {
-        ensure!(
-            !matches!(segment, "." | "..")
-                && segment
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_')),
-            "Invalid path: {path}"
-        );
+        if matches!(segment, "." | "..")
+            || !segment
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_'))
+        {
+            return Err(WsIoError::invalid_config(format!("Invalid path: {path}")));
+        }
 
         resolved.push('/');
         resolved.push_str(segment);
@@ -55,7 +59,10 @@ mod tests {
         for path in [
             "/世界", "/a b", "/a%2Fb", "/a\\b", "/a+b", "/.", "/a/..", "/a/./b", "/a\tb", "/a\nb",
         ] {
-            assert!(resolve_path(path).is_err(), "{path:?}");
+            assert!(
+                matches!(resolve_path(path), Err(WsIoError::InvalidConfig { .. })),
+                "{path:?}"
+            );
         }
     }
 }

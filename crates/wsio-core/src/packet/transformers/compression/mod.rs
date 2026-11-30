@@ -5,6 +5,7 @@ use std::{
 
 use anyhow::{
     Result,
+    anyhow,
     ensure,
 };
 use bytes::Bytes;
@@ -33,6 +34,22 @@ use super::zstd::{
     WsIoPacketZstdTransformerConfig,
     context_pool::WsIoPacketZstdContextPool,
 };
+use crate::error::{
+    WsIoBoxError,
+    WsIoError,
+    WsIoResult,
+    WsIoTransformerOperation,
+};
+
+#[inline]
+fn decode_error(error: impl Into<WsIoBoxError>) -> WsIoError {
+    WsIoError::transformer(WsIoTransformerOperation::Decode)(error)
+}
+
+#[inline]
+fn encode_error(error: impl Into<WsIoBoxError>) -> WsIoError {
+    WsIoError::transformer(WsIoTransformerOperation::Encode)(error)
+}
 
 enum WsIoPacketCompressionBackend {
     #[cfg(feature = "packet-transformer-lz4")]
@@ -113,27 +130,23 @@ impl WsIoPacketCompressionTransformer {
         }
     }
 
-    pub(super) async fn decode(&self, mut bytes: Bytes) -> Result<Bytes> {
-        let header = WsIoPacketCompressionFrameHeader::decode(&bytes)?;
-        ensure!(
-            header.algorithm == self.0.backend.algorithm(),
-            "invalid compression transformer algorithm"
-        );
+    pub(super) async fn decode(&self, mut bytes: Bytes) -> WsIoResult<Bytes> {
+        let header = WsIoPacketCompressionFrameHeader::decode(&bytes).map_err(decode_error)?;
+        if header.algorithm != self.0.backend.algorithm() {
+            return Err(decode_error(anyhow!("invalid compression transformer algorithm")));
+        }
 
-        let original_length = usize::try_from(header.original_length)?;
-        ensure!(
-            original_length <= self.0.max_decompressed_size,
-            "packet exceeds the configured maximum decompressed size"
-        );
-
+        let original_length = usize::try_from(header.original_length).map_err(decode_error)?;
+        self.check_size_limit(original_length)?;
         let payload = bytes.split_off(COMPRESSION_FRAME_HEADER_SIZE);
         drop(bytes);
 
         if !header.compressed {
-            ensure!(
-                payload.len() == original_length,
-                "invalid raw compression transformer payload length"
-            );
+            if payload.len() != original_length {
+                return Err(decode_error(anyhow!(
+                    "invalid raw compression transformer payload length"
+                )));
+            }
 
             return Ok(payload);
         }
@@ -148,17 +161,14 @@ impl WsIoPacketCompressionTransformer {
             Ok(output)
         })
         .await
+        .map_err(decode_error)
     }
 
-    pub(super) async fn encode(&self, bytes: Bytes) -> Result<Bytes> {
-        ensure!(
-            bytes.len() <= self.0.max_decompressed_size,
-            "packet exceeds the configured maximum decompressed size"
-        );
-
+    pub(super) async fn encode(&self, bytes: Bytes) -> WsIoResult<Bytes> {
+        self.check_size_limit(bytes.len())?;
         let raw_header = WsIoPacketCompressionFrameHeader::new(self.0.backend.algorithm(), false, bytes.len())?;
         if bytes.len() < self.0.compression_threshold {
-            return raw_header.encode_payload(&bytes);
+            return raw_header.encode_payload(&bytes).map_err(encode_error);
         }
 
         self.process(bytes.len(), move |backend| {
@@ -172,6 +182,20 @@ impl WsIoPacketCompressionTransformer {
             Ok(output.into())
         })
         .await
+        .map_err(encode_error)
+    }
+
+    #[inline]
+    fn check_size_limit(&self, size: usize) -> WsIoResult<()> {
+        if size > self.0.max_decompressed_size {
+            return Err(WsIoError::MessageTooLarge {
+                limit: self.0.max_decompressed_size,
+                limit_name: "max_decompressed_size",
+                size,
+            });
+        }
+
+        Ok(())
     }
 
     async fn process(
@@ -262,8 +286,16 @@ mod tests {
                 let encoded = permissive.encode(input.clone()).await.unwrap();
                 assert_eq!(encoded[0] & 1 != 0, compression_threshold == 0);
                 assert_eq!(permissive.decode(encoded.clone()).await.unwrap(), input);
-                assert!(strict.decode(encoded).await.is_err());
-                assert!(strict.encode(input).await.is_err());
+                for result in [strict.decode(encoded).await, strict.encode(input).await] {
+                    assert!(matches!(
+                        result,
+                        Err(WsIoError::MessageTooLarge {
+                            limit: 128,
+                            size: 129,
+                            ..
+                        })
+                    ));
+                }
             }
         }
     }
