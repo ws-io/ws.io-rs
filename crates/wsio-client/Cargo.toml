@@ -93,6 +93,7 @@ derive_more = { version = "2.1.1", features = ["debug"] }
 futures-util = { version = "0.3.34", default-features = false }
 kikiutils = { version = "1.0.1", features = ["atomic-enum-cell"] }
 num_enum = "0.7.6"
+parking_lot = "0.13.0"
 serde = "1.0.229"
 tokio = { version = "1.54.1", features = ["macros", "rt", "sync", "time"] }
 tokio-tungstenite = "0.30.0"

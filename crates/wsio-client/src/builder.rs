@@ -3,10 +3,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{
-    Result,
-    bail,
-};
+use anyhow::Result;
 use serde::{
     Serialize,
     de::DeserializeOwned,
@@ -21,6 +18,10 @@ use crate::{
     WsIoClient,
     config::WsIoClientConfig,
     core::{
+        error::{
+            WsIoError,
+            WsIoResult,
+        },
         packet::{
             codecs::WsIoPacketCodec,
             transformers::WsIoPacketTransformer,
@@ -28,6 +29,7 @@ use crate::{
         transport::{
             DEFAULT_CHANNEL_CAPACITY,
             DEFAULT_MAX_OUTGOING_MESSAGE_SIZE,
+            DEFAULT_MAX_PENDING_EVENT_BYTES,
             default_websocket_config,
             validate_transport_config,
         },
@@ -49,9 +51,12 @@ pub struct WsIoClientBuilder {
 }
 
 impl WsIoClientBuilder {
-    pub(crate) fn new(mut url: Url) -> Result<Self> {
+    pub(crate) fn new(mut url: Url) -> WsIoResult<Self> {
         if !matches!(url.scheme(), "ws" | "wss") {
-            bail!("Invalid URL scheme: {}", url.scheme());
+            return Err(WsIoError::invalid_config(format!(
+                "Invalid URL scheme: {}",
+                url.scheme()
+            )));
         }
 
         let query_pairs = url
@@ -76,6 +81,7 @@ impl WsIoClientBuilder {
                 init_handler_timeout: Duration::from_secs(3),
                 init_packet_timeout: Duration::from_secs(5),
                 max_outgoing_message_size: DEFAULT_MAX_OUTGOING_MESSAGE_SIZE,
+                max_pending_event_bytes: DEFAULT_MAX_PENDING_EVENT_BYTES,
                 on_session_close_handler: None,
                 on_session_close_handler_timeout: Duration::from_secs(2),
                 on_session_ready_handler: None,
@@ -94,11 +100,12 @@ impl WsIoClientBuilder {
     /// # Errors
     ///
     /// Returns the [`validate_transport_config`] error for the transport settings.
-    pub fn build(self) -> Result<WsIoClient> {
+    pub fn build(self) -> WsIoResult<WsIoClient> {
         validate_transport_config(
             &self.config.websocket_config,
             self.config.channel_capacity,
             self.config.max_outgoing_message_size,
+            self.config.max_pending_event_bytes,
         )?;
 
         Ok(WsIoClient(WsIoClientRuntime::new(self.config, self.connect_url)))
@@ -156,6 +163,15 @@ impl WsIoClientBuilder {
     /// Large messages can leave a large retained write buffer on the connection.
     pub fn max_outgoing_message_size(mut self, max_outgoing_message_size: usize) -> Self {
         self.config.max_outgoing_message_size = max_outgoing_message_size;
+        self
+    }
+
+    /// Sets the per-session byte budget of received events awaiting dispatch; see
+    /// [`PendingEventBudget`](crate::core::transport::PendingEventBudget).
+    ///
+    /// Must be between 1 and `u32::MAX`.
+    pub fn max_pending_event_bytes(mut self, max_pending_event_bytes: usize) -> Self {
+        self.config.max_pending_event_bytes = max_pending_event_bytes;
         self
     }
 
@@ -256,7 +272,7 @@ impl WsIoClientBuilder {
     /// # Errors
     ///
     /// Returns the [`resolve_path`] error for an invalid path.
-    pub fn request_path(mut self, request_path: impl AsRef<str>) -> Result<Self> {
+    pub fn request_path(mut self, request_path: impl AsRef<str>) -> WsIoResult<Self> {
         self.connect_url.set_path(&resolve_path(request_path.as_ref())?);
 
         Ok(self)
@@ -295,7 +311,11 @@ impl WsIoClientBuilder {
             let handler = Arc::clone(&handler);
             Box::pin(async move {
                 handler(session, bytes.map(|bytes| packet_codec.decode_data(bytes)).transpose()?)
-                    .await?
+                    .await
+                    .map_err(|source| WsIoError::Handler {
+                        handler: "init",
+                        source: source.into(),
+                    })?
                     .map(|data| packet_codec.encode_data(&data))
                     .transpose()
             })

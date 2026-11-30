@@ -1,10 +1,6 @@
 use std::sync::Arc;
 
-use anyhow::{
-    Result,
-    anyhow,
-    bail,
-};
+use anyhow::Result;
 use serde::{
     Serialize,
     de::DeserializeOwned,
@@ -23,7 +19,13 @@ mod test_support;
 
 use self::{
     builder::WsIoClientBuilder,
-    core::traits::task::spawner::TaskSpawner,
+    core::{
+        error::{
+            WsIoError,
+            WsIoResult,
+        },
+        traits::task::spawner::TaskSpawner,
+    },
     runtime::WsIoClientRuntime,
     session::WsIoClientSession,
 };
@@ -39,8 +41,11 @@ impl WsIoClient {
     ///
     /// Returns an error if `url` cannot be parsed, its scheme is not `ws` or `wss`,
     /// its scheme is `wss` without an enabled TLS feature, or its namespace path is invalid.
-    pub fn builder(url: impl AsRef<str>) -> Result<WsIoClientBuilder> {
-        let url = Url::parse(url.as_ref()).map_err(|err| anyhow!("Invalid URL: {err}"))?;
+    pub fn builder(url: impl AsRef<str>) -> WsIoResult<WsIoClientBuilder> {
+        let url = Url::parse(url.as_ref()).map_err(|err| WsIoError::InvalidConfig {
+            message: "Invalid URL".to_owned(),
+            source: Some(err.into()),
+        })?;
 
         if url.scheme() == "wss"
             && !cfg!(any(
@@ -49,7 +54,9 @@ impl WsIoClient {
                 feature = "tls-rustls-webpki",
             ))
         {
-            bail!("TLS is required for wss:// URLs, but no TLS feature is enabled");
+            return Err(WsIoError::invalid_config(
+                "TLS is required for wss:// URLs, but no TLS feature is enabled",
+            ));
         }
 
         WsIoClientBuilder::new(url)
@@ -73,7 +80,7 @@ impl WsIoClient {
     /// Success is not a delivery acknowledgement.
     /// Events are buffered across automatic reconnects, but discarded on explicit disconnect.
     /// Disconnecting also cancels pending encoding and queue waits.
-    pub async fn emit<D: Serialize>(&self, event: impl AsRef<str>, data: Option<&D>) -> Result<()> {
+    pub async fn emit<D: Serialize>(&self, event: impl AsRef<str>, data: Option<&D>) -> WsIoResult<()> {
         self.0.emit(event.as_ref(), data).await
     }
 

@@ -14,6 +14,7 @@ use tokio_tungstenite::tungstenite::{
 
 use crate::{
     core::{
+        error::WsIoResult,
         packet::{
             codecs::WsIoPacketCodec,
             transformers::WsIoPacketTransformer,
@@ -28,7 +29,7 @@ type InitHandler = Box<
             Arc<WsIoClientSession>,
             Option<&'a [u8]>,
             &'a WsIoPacketCodec,
-        ) -> Pin<Box<dyn Future<Output = Result<Option<Bytes>>> + Send + 'a>>
+        ) -> Pin<Box<dyn Future<Output = WsIoResult<Option<Bytes>>> + Send + 'a>>
         + Send
         + Sync
         + 'static,
@@ -47,6 +48,7 @@ pub(crate) struct WsIoClientConfig {
     pub(crate) init_handler_timeout: Duration,
     pub(crate) init_packet_timeout: Duration,
     pub(crate) max_outgoing_message_size: usize,
+    pub(crate) max_pending_event_bytes: usize,
     #[debug("{:?}", on_session_close_handler.as_ref().map(|_| "<handler>"))]
     pub(crate) on_session_close_handler: Option<BoxAsyncUnaryResultHandler<WsIoClientSession>>,
     pub(crate) on_session_close_handler_timeout: Duration,

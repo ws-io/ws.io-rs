@@ -1,19 +1,11 @@
 use std::sync::Arc;
 
-use anyhow::{
-    Error as AnyhowError,
-    Result,
-    anyhow,
-    bail,
-};
+use anyhow::Result;
 use arc_swap::{
     ArcSwap,
     ArcSwapOption,
 };
-use futures_util::{
-    SinkExt,
-    StreamExt,
-};
+use futures_util::StreamExt;
 use kikiutils::atomic::enum_cell::AtomicEnumCell;
 use num_enum::{
     IntoPrimitive,
@@ -44,12 +36,17 @@ use url::Url;
 use crate::{
     config::WsIoClientConfig,
     core::{
+        error::{
+            WsIoError,
+            WsIoResult,
+        },
         event::registry::WsIoEventRegistry,
         packet::WsIoPacket,
         traits::task::spawner::TaskSpawner,
         transport::{
             encode_packet_to_message,
             shutdown_websocket_stream_tasks,
+            write_websocket_messages,
         },
         utils::lifecycle::WsIoLifecycleCompletionSlot,
     },
@@ -64,18 +61,23 @@ enum RuntimeStatus {
     Stopping,
 }
 
+/// Task handles owned by the lifecycle; only reachable while holding `lifecycle_lock`.
+#[derive(Debug, Default)]
+struct LifecycleTasks {
+    connection_loop: Option<tokio::task::JoinHandle<()>>,
+    send_event_message: Option<tokio::task::JoinHandle<()>>,
+}
+
 #[derive(Debug)]
 pub(crate) struct WsIoClientRuntime {
     cancel_token: ArcSwap<CancellationToken>,
     pub(crate) config: WsIoClientConfig,
     connect_url: Url,
-    connection_loop_task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     connect_completion: Arc<WsIoLifecycleCompletionSlot>,
     disconnect_completion: Arc<WsIoLifecycleCompletionSlot>,
     pub(crate) event_registry: WsIoEventRegistry<WsIoClientSession>,
-    lifecycle_lock: tokio::sync::Mutex<()>,
-    send_event_message_task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
-    send_event_message_tx: ArcSwapOption<tokio::sync::mpsc::Sender<Arc<Message>>>,
+    lifecycle_lock: tokio::sync::Mutex<LifecycleTasks>,
+    send_event_message_tx: ArcSwapOption<tokio::sync::mpsc::Sender<Message>>,
     session: ArcSwapOption<WsIoClientSession>,
     status: AtomicEnumCell<RuntimeStatus>,
     pub(crate) wake_send_event_message_task_notify: Notify,
@@ -94,12 +96,10 @@ impl WsIoClientRuntime {
             cancel_token: ArcSwap::new(Arc::new(CancellationToken::new())),
             config,
             connect_url,
-            connection_loop_task: tokio::sync::Mutex::new(None),
             connect_completion: Arc::new(WsIoLifecycleCompletionSlot::default()),
             disconnect_completion: Arc::new(WsIoLifecycleCompletionSlot::default()),
             event_registry: WsIoEventRegistry::new(),
-            lifecycle_lock: tokio::sync::Mutex::new(()),
-            send_event_message_task: tokio::sync::Mutex::new(None),
+            lifecycle_lock: tokio::sync::Mutex::new(LifecycleTasks::default()),
             send_event_message_tx: ArcSwapOption::new(None),
             session: ArcSwapOption::new(None),
             status: AtomicEnumCell::new(RuntimeStatus::Stopped),
@@ -108,7 +108,7 @@ impl WsIoClientRuntime {
     }
 
     async fn connect_inner(self: &Arc<Self>) {
-        let _lifecycle_lock = self.lifecycle_lock.lock().await;
+        let mut lifecycle_tasks = self.lifecycle_lock.lock().await;
 
         match self.status.get() {
             RuntimeStatus::Running => {
@@ -128,23 +128,23 @@ impl WsIoClientRuntime {
 
         // Each explicit connect owns a queue; automatic reconnects reuse it.
         let (send_event_message_tx, mut send_event_message_rx) =
-            tokio::sync::mpsc::channel::<Arc<Message>>(self.config.channel_capacity);
+            tokio::sync::mpsc::channel::<Message>(self.config.channel_capacity);
 
         let runtime = Arc::clone(self);
-        *self.send_event_message_task.lock().await = Some(tokio::task::spawn(async move {
+        lifecycle_tasks.send_event_message = Some(tokio::task::spawn(async move {
             while let Some(message) = send_event_message_rx.recv().await {
                 #[cfg(feature = "tracing")]
                 tracing::trace!("dequeued client event message for delivery");
                 loop {
                     if let Some(session) = runtime.session.load().as_ref()
-                        && session.emit_event_message(Arc::clone(&message)).await.is_ok()
+                        && session.emit_event_message(message.clone()).await.is_ok()
                     {
                         break;
                     }
 
                     let notified = runtime.wake_send_event_message_task_notify.notified();
                     if let Some(session) = runtime.session.load().as_ref()
-                        && session.emit_event_message(Arc::clone(&message)).await.is_ok()
+                        && session.emit_event_message(message.clone()).await.is_ok()
                     {
                         break;
                     }
@@ -158,11 +158,14 @@ impl WsIoClientRuntime {
 
         // Publish the queue before starting connections and their ready callbacks.
         let runtime = Arc::clone(self);
-        *self.connection_loop_task.lock().await = Some(tokio::task::spawn(async move {
+        lifecycle_tasks.connection_loop = Some(tokio::task::spawn(async move {
             while runtime.status.is(RuntimeStatus::Running) {
                 if let Err(_err) = runtime.run_connection().await {
                     #[cfg(feature = "tracing")]
-                    tracing::debug!(error = %_err, "client connection attempt failed");
+                    tracing::debug!(
+                        error = &_err as &(dyn std::error::Error + 'static),
+                        "client connection attempt failed"
+                    );
                 }
 
                 if runtime.status.is(RuntimeStatus::Running) {
@@ -185,7 +188,7 @@ impl WsIoClientRuntime {
     }
 
     async fn disconnect_inner(&self) {
-        let _lifecycle_lock = self.lifecycle_lock.lock().await;
+        let mut lifecycle_tasks = self.lifecycle_lock.lock().await;
 
         match self.status.get() {
             RuntimeStatus::Stopped => {
@@ -206,12 +209,12 @@ impl WsIoClientRuntime {
         self.cancel_token.load().cancel();
 
         // Drop the old receiver and its pending messages before another connect.
-        if let Some(send_event_message_task) = self.send_event_message_task.lock().await.take() {
+        if let Some(send_event_message_task) = lifecycle_tasks.send_event_message.take() {
             send_event_message_task.abort();
             let _ = send_event_message_task.await;
         }
 
-        if let Some(connection_loop_task) = self.connection_loop_task.lock().await.take() {
+        if let Some(connection_loop_task) = lifecycle_tasks.connection_loop.take() {
             let _ = connection_loop_task.await;
         }
 
@@ -221,7 +224,7 @@ impl WsIoClientRuntime {
         tracing::info!("client runtime stopped");
     }
 
-    async fn run_connection(self: &Arc<Self>) -> Result<()> {
+    async fn run_connection(self: &Arc<Self>) -> WsIoResult<()> {
         #[cfg(feature = "tracing")]
         tracing::debug!(
             scheme = self.connect_url.scheme(),
@@ -243,26 +246,30 @@ impl WsIoClientRuntime {
             request = select! {
                 biased;
                 () = cancel_token.cancelled() => return Ok(()),
-                result = modifier(request) => result?,
+                result = modifier(request) => result.map_err(|source| WsIoError::Handler {
+                    handler: "request modifier",
+                    source: source.into(),
+                })?,
             };
         }
 
         let websocket_handshake = connect_async_with_config(request, Some(self.config.websocket_config), false);
         let connection_attempt = async {
             if let Some(connect_timeout) = self.config.connect_timeout {
-                match timeout(connect_timeout, websocket_handshake).await {
-                    Ok(result) => Ok(result?),
-                    Err(err) => {
-                        #[cfg(feature = "tracing")]
-                        tracing::warn!(
-                            error = %err,
-                            timeout_ms = u64::try_from(connect_timeout.as_millis()).unwrap_or(u64::MAX),
-                            "WebSocket connection timed out"
-                        );
+                let Ok(result) = timeout(connect_timeout, websocket_handshake).await else {
+                    #[cfg(feature = "tracing")]
+                    tracing::warn!(
+                        timeout_ms = u64::try_from(connect_timeout.as_millis()).unwrap_or(u64::MAX),
+                        "WebSocket connection timed out"
+                    );
 
-                        Err(anyhow!(err))
-                    },
-                }
+                    return Err(WsIoError::Timeout {
+                        operation: "WebSocket connection",
+                        timeout: connect_timeout,
+                    });
+                };
+
+                Ok(result?)
             } else {
                 Ok(websocket_handshake.await?)
             }
@@ -277,14 +284,14 @@ impl WsIoClientRuntime {
         #[cfg(feature = "tracing")]
         tracing::debug!("WebSocket connection established");
 
-        let (session, mut message_rx, event_queue_rx) = WsIoClientSession::new(Arc::clone(self));
-        session.init().await;
-        session.start_event_dispatcher(event_queue_rx).await;
+        let (session, message_rx, event_queue_rx) = WsIoClientSession::new(Arc::clone(self));
+        session.init();
+        session.start_event_dispatcher(event_queue_rx);
 
         // Publish the session before transport tasks can signal readiness.
         self.session.store(Some(Arc::clone(&session)));
 
-        let (mut ws_stream_writer, mut ws_stream_reader) = ws_stream.split();
+        let (ws_stream_writer, mut ws_stream_reader) = ws_stream.split();
         let session_clone = Arc::clone(&session);
         let mut read_ws_stream_task = tokio::task::spawn(async move {
             while let Some(message) = ws_stream_reader.next().await {
@@ -300,7 +307,9 @@ impl WsIoClientRuntime {
                         tracing::debug!(error = %_err, "WebSocket read task failed");
                         break;
                     },
-                    Ok(Message::Text(_)) => Err(anyhow!("text WebSocket frames are not supported")),
+                    Ok(Message::Text(_)) => Err(WsIoError::Protocol(
+                        "text WebSocket frames are not supported".to_owned(),
+                    )),
                     _ => Ok(()),
                 }
                 .is_err()
@@ -312,24 +321,7 @@ impl WsIoClientRuntime {
             }
         });
 
-        let mut write_ws_stream_task = tokio::task::spawn(async move {
-            while let Some(message) = message_rx.recv().await {
-                let message = Arc::unwrap_or_clone(message);
-                let is_close = matches!(message, Message::Close(_));
-                if ws_stream_writer.send(message).await.is_err() {
-                    #[cfg(feature = "tracing")]
-                    tracing::warn!("WebSocket write task failed to send message");
-                    break;
-                }
-
-                if is_close {
-                    #[cfg(feature = "tracing")]
-                    tracing::debug!("WebSocket write task sent close frame");
-                    let _ = ws_stream_writer.close().await;
-                    break;
-                }
-            }
-        });
+        let mut write_ws_stream_task = tokio::task::spawn(write_websocket_messages(message_rx, ws_stream_writer));
 
         // Session cancellation ends this transport without stopping the reconnect loop.
         let session_cancel_token = session.cancel_token();
@@ -388,15 +380,22 @@ impl WsIoClientRuntime {
             .await;
     }
 
-    pub(crate) async fn emit<D: Serialize>(&self, event: &str, data: Option<&D>) -> Result<()> {
+    pub(crate) async fn emit<D: Serialize>(&self, event: &str, data: Option<&D>) -> WsIoResult<()> {
         let send_event_message_tx = self
             .send_event_message_tx
             .load_full()
-            .ok_or_else(|| anyhow!("Cannot emit while client is not running"))?;
+            .ok_or_else(|| WsIoError::InvalidState {
+                action: "emit",
+                state: "not running".to_owned(),
+            })?;
 
+        let disconnected = || WsIoError::InvalidState {
+            action: "emit",
+            state: "disconnected".to_owned(),
+        };
         select! {
             biased;
-            () = send_event_message_tx.closed() => bail!("Client disconnected while emitting"),
+            () = send_event_message_tx.closed() => return Err(disconnected()),
             result = async {
                 let message = self.encode_packet_to_message(&WsIoPacket::new_event(
                     event,
@@ -405,8 +404,8 @@ impl WsIoClientRuntime {
                 ))
                 .await?;
 
-                send_event_message_tx.send(message).await?;
-                Ok::<(), AnyhowError>(())
+                send_event_message_tx.send(message).await.map_err(|_| disconnected())?;
+                Ok::<(), WsIoError>(())
             } => result?,
         }
 
@@ -416,7 +415,7 @@ impl WsIoClientRuntime {
     }
 
     #[inline]
-    pub(crate) async fn encode_packet_to_message(&self, packet: &WsIoPacket) -> Result<Arc<Message>> {
+    pub(crate) async fn encode_packet_to_message(&self, packet: &WsIoPacket) -> WsIoResult<Message> {
         encode_packet_to_message(
             &self.config.packet_codec,
             &self.config.packet_transformer,
@@ -491,7 +490,10 @@ mod tests {
         }
 
         async fn encode(&self, bytes: &[u8]) -> Result<Bytes> {
-            if matches!(WsIoPacketCodec::Msgpack.decode(bytes)?.r#type, WsIoPacketType::Event) {
+            if matches!(
+                WsIoPacketCodec::Msgpack.decode(&Bytes::copy_from_slice(bytes))?.r#type,
+                WsIoPacketType::Event
+            ) {
                 let (alive_tx, alive_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
                 self.started_tx.send(alive_rx).unwrap();
                 let _alive = alive_tx;
