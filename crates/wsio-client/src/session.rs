@@ -44,7 +44,10 @@ use crate::{
         },
         utils::call_catching_unwind,
     },
-    runtime::WsIoClientRuntime,
+    runtime::{
+        WsIoClientRun,
+        WsIoClientRuntime,
+    },
 };
 
 #[repr(u8)]
@@ -79,6 +82,7 @@ pub struct WsIoClientSession {
     ping_task: TaskSlot,
     reached_ready: AtomicBool,
     ready_timeout_task: TaskSlot,
+    run: Arc<WsIoClientRun>,
     runtime: Arc<WsIoClientRuntime>,
     state: AtomicEnumCell<SessionState>,
 }
@@ -115,6 +119,7 @@ impl WsIoClientSession {
                 ping_task: parking_lot::Mutex::new(None),
                 reached_ready: AtomicBool::new(false),
                 ready_timeout_task: parking_lot::Mutex::new(None),
+                run: runtime.current_run.load_full(),
                 runtime,
                 state: AtomicEnumCell::new(SessionState::AwaitingInit),
             }),
@@ -129,8 +134,7 @@ impl WsIoClientSession {
         tracing::debug!("received server disconnect packet");
 
         self.close();
-        let runtime = Arc::clone(&self.runtime);
-        tokio::task::spawn(async move { runtime.disconnect().await });
+        self.run.request_disconnect(&self.runtime);
     }
 
     #[inline]
@@ -508,6 +512,39 @@ mod tests {
         let config = &session.runtime.config;
         let bytes = config.packet_transformer.decode(bytes.clone()).await.unwrap();
         config.packet_codec.decode(&bytes).unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn late_disconnect_packet_from_an_old_run_does_not_stop_a_newer_run() {
+        let (attempt_tx, mut attempts) = tokio::sync::mpsc::unbounded_channel();
+        let client = WsIoClient::builder("ws://localhost/test")
+            .unwrap()
+            .reconnect_delay(Duration::ZERO)
+            .request_modifier(move |_| {
+                let (release, wait) = tokio::sync::oneshot::channel::<()>();
+                attempt_tx.send(release).unwrap();
+                async move {
+                    wait.await?;
+                    anyhow::bail!("retry this connection")
+                }
+            })
+            .build()
+            .unwrap();
+
+        timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
+        let _old_attempt = timeout(TEST_TIMEOUT, attempts.recv()).await.unwrap().unwrap();
+        let (stale_session, _messages, _events) = WsIoClientSession::new(Arc::clone(&client.0));
+        timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
+        timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
+
+        let new_attempt = timeout(TEST_TIMEOUT, attempts.recv()).await.unwrap().unwrap();
+        incoming(&stale_session, WsIoPacket::new_disconnect()).await.unwrap();
+        // With the clock paused, sleeping returns only after the spawned stop request has run.
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        new_attempt.send(()).unwrap();
+        let _retry = timeout(TEST_TIMEOUT, attempts.recv()).await.unwrap().unwrap();
+
+        timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
     }
 
     async fn ready(session: &Arc<WsIoClientSession>, messages: &mut tokio::sync::mpsc::Receiver<Message>) {

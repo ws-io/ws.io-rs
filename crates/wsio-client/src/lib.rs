@@ -63,9 +63,10 @@ impl WsIoClient {
     }
 
     /// [`Self::connect`] on a stopped client starts a new token, which [`Self::disconnect`]
-    /// cancels; a token taken before the first `connect` is never cancelled.
+    /// cancels; a token taken before the first `connect` is never cancelled. The returned token is a
+    /// child, so cancelling it does not stop the client.
     pub fn cancel_token(&self) -> CancellationToken {
-        self.0.cancel_token()
+        self.0.cancel_token().child_token()
     }
 
     /// Starts the runtime without waiting for a session. It reconnects until [`Self::disconnect`]
@@ -74,6 +75,8 @@ impl WsIoClient {
         self.0.connect().await;
     }
 
+    /// Stops the current run and waits for its cleanup. Overlapping disconnects for that run
+    /// share the same cleanup, including a disconnect requested by the server.
     pub async fn disconnect(&self) {
         self.0.disconnect().await;
     }
@@ -117,7 +120,8 @@ impl WsIoClient {
         self.0.on(event.as_ref(), handler)
     }
 
-    /// Dropped once the current [`Self::cancel_token`] is cancelled.
+    /// Dropped once [`Self::disconnect`] cancels the current [`Self::cancel_token`]; cancelling a
+    /// token returned by that method does not drop it.
     #[inline]
     pub fn spawn_task<F: Future<Output = anyhow::Result<()>> + Send + 'static>(&self, future: F) {
         self.0.spawn_task(future);

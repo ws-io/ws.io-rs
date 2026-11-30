@@ -725,6 +725,10 @@ impl WsIoServerConnection {
     }
 
     /// Registers a close handler. Cleanup continues if the handler unwinds or times out.
+    ///
+    /// Namespace and server shutdown wait for close handlers, so a handler that awaits
+    /// shutting down its own namespace or server waits for itself until the handler timeout;
+    /// use [`tokio::spawn`] for that shutdown. The connection's managed tasks are already cancelled here.
     pub fn on_close<H, Fut>(&self, handler: H)
     where
         H: Fn(Arc<WsIoServerConnection>) -> Fut + Send + Sync + 'static,

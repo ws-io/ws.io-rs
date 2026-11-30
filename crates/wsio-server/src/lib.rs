@@ -82,7 +82,8 @@ impl WsIoServer {
         self.0.new_namespace_builder(path.as_ref())
     }
 
-    /// Removes and shuts down the namespace with this normalized path.
+    /// Removes and shuts down the namespace with this normalized path. The shutdown continues if
+    /// this future is dropped, and [`Self::shutdown`] waits for it.
     pub async fn remove_namespace(&self, path: impl AsRef<str>) {
         self.0.remove_namespace(path.as_ref()).await;
     }

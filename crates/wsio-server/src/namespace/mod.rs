@@ -655,6 +655,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn server_shutdown_waits_for_removed_namespaces_and_rejects_later_registrations() {
+        let server = WsIoServer::builder().build().unwrap();
+        let connected = CancellationToken::new();
+        let release_close = CancellationToken::new();
+        let (on_connected, on_release) = (connected.clone(), release_close.clone());
+        server
+            .new_namespace_builder("/test")
+            .with_init_request::<_, _, ()>(move |connection| {
+                let on_release = on_release.clone();
+                connection.on_close(move |_| {
+                    let on_release = on_release.clone();
+                    async move {
+                        on_release.cancelled().await;
+                        Ok(())
+                    }
+                });
+
+                on_connected.cancel();
+                async { Ok(None) }
+            })
+            .register()
+            .unwrap();
+
+        let (mut client, _http_task) = connect_client(&server).await;
+        // Reading lets the server's close handshake finish instead of waiting for the disconnect timeout.
+        let drain = tokio::task::spawn(async move { while let Some(Ok(_)) = client.next().await {} });
+        timeout(TEST_TIMEOUT, connected.cancelled()).await.unwrap();
+        let removing = server.clone();
+        let removal = tokio::task::spawn(async move { removing.remove_namespace("/test").await });
+        while server.namespace_count() != 0 {
+            tokio::task::yield_now().await;
+        }
+
+        let stopping = server.clone();
+        let mut shutdown = tokio::task::spawn(async move { stopping.shutdown().await });
+        assert!(timeout(Duration::from_millis(50), &mut shutdown).await.is_err());
+        assert!(server.new_namespace_builder("/late").register().is_err());
+
+        release_close.cancel();
+        timeout(TEST_TIMEOUT, shutdown).await.unwrap().unwrap();
+        timeout(TEST_TIMEOUT, removal).await.unwrap().unwrap();
+        timeout(TEST_TIMEOUT, drain).await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
     async fn panicking_init_request_closes_the_websocket_and_runs_cleanup() {
         for panic_on_call in [true, false] {
             let server = WsIoServer::builder().build().unwrap();

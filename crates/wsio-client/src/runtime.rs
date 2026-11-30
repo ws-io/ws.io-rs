@@ -5,10 +5,7 @@ use std::{
     },
     sync::{
         Arc,
-        atomic::{
-            AtomicBool,
-            Ordering,
-        },
+        OnceLock,
     },
     time::Duration,
 };
@@ -66,47 +63,67 @@ use crate::{
     session::WsIoClientSession,
 };
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct LifecycleTasks {
-    connection_loop: Option<tokio::task::JoinHandle<()>>,
-    send_event_message: Option<tokio::task::JoinHandle<()>>,
+    connection_loop: tokio::task::JoinHandle<()>,
+    send_event_message: tokio::task::JoinHandle<()>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct WsIoClientRun {
+    cancel_token: CancellationToken,
+    disconnect_completion: OnceLock<CancellationToken>,
+}
+
+impl WsIoClientRun {
+    /// Packet handlers only request the stop. Other callers can wait for the same cleanup.
+    pub(crate) fn request_disconnect(self: &Arc<Self>, runtime: &Arc<WsIoClientRuntime>) -> &CancellationToken {
+        self.disconnect_completion.get_or_init(|| {
+            let completed = CancellationToken::new();
+            let on_exit = completed.clone().drop_guard();
+            let run = Arc::clone(self);
+            let runtime = Arc::clone(runtime);
+            tokio::task::spawn(async move {
+                let _on_exit = on_exit;
+                runtime.disconnect_inner(&run).await;
+            });
+
+            completed
+        })
+    }
 }
 
 #[derive(Debug)]
 pub(crate) struct WsIoClientRuntime {
-    cancel_token: ArcSwap<CancellationToken>,
+    pub(crate) current_run: ArcSwap<WsIoClientRun>,
     pub(crate) config: WsIoClientConfig,
     connect_url: Url,
     connect_completion: Arc<WsIoLifecycleCompletionSlot>,
-    disconnect_completion: Arc<WsIoLifecycleCompletionSlot>,
     pub(crate) event_registry: WsIoEventRegistry<WsIoClientSession>,
-    lifecycle_lock: tokio::sync::Mutex<LifecycleTasks>,
+    lifecycle_lock: tokio::sync::Mutex<Option<LifecycleTasks>>,
     send_event_message_tx: ArcSwapOption<tokio::sync::mpsc::Sender<Message>>,
     session: ArcSwapOption<WsIoClientSession>,
-    running: AtomicBool,
     pub(crate) wake_send_event_message_task_notify: Notify,
 }
 
 impl TaskSpawner for WsIoClientRuntime {
     #[inline]
     fn cancel_token(&self) -> CancellationToken {
-        self.cancel_token.load().as_ref().clone()
+        self.current_run.load().cancel_token.clone()
     }
 }
 
 impl WsIoClientRuntime {
     pub(crate) fn new(config: WsIoClientConfig, connect_url: Url) -> Arc<Self> {
         Arc::new(Self {
-            cancel_token: ArcSwap::new(Arc::new(CancellationToken::new())),
+            current_run: ArcSwap::from_pointee(WsIoClientRun::default()),
             config,
             connect_url,
             connect_completion: Arc::new(WsIoLifecycleCompletionSlot::default()),
-            disconnect_completion: Arc::new(WsIoLifecycleCompletionSlot::default()),
             event_registry: WsIoEventRegistry::new(),
-            lifecycle_lock: tokio::sync::Mutex::new(LifecycleTasks::default()),
+            lifecycle_lock: tokio::sync::Mutex::new(None),
             send_event_message_tx: ArcSwapOption::new(None),
             session: ArcSwapOption::new(None),
-            running: AtomicBool::new(false),
             wake_send_event_message_task_notify: Notify::new(),
         })
     }
@@ -114,7 +131,7 @@ impl WsIoClientRuntime {
     async fn connect_inner(self: &Arc<Self>) {
         let mut lifecycle_tasks = self.lifecycle_lock.lock().await;
 
-        if self.running.swap(true, Ordering::SeqCst) {
+        if lifecycle_tasks.is_some() {
             #[cfg(feature = "tracing")]
             tracing::trace!("connect request ignored because client is already running");
             return;
@@ -123,14 +140,15 @@ impl WsIoClientRuntime {
         #[cfg(feature = "tracing")]
         tracing::info!("starting client runtime");
 
-        self.cancel_token.store(Arc::new(CancellationToken::new()));
+        let run = Arc::new(WsIoClientRun::default());
+        self.current_run.store(Arc::clone(&run));
 
         // Each explicit connect owns a queue; automatic reconnects reuse it.
         let (send_event_message_tx, mut send_event_message_rx) =
             tokio::sync::mpsc::channel::<Message>(self.config.channel_capacity);
 
         let runtime = Arc::clone(self);
-        lifecycle_tasks.send_event_message = Some(tokio::task::spawn(async move {
+        let send_event_message = tokio::task::spawn(async move {
             while let Some(message) = send_event_message_rx.recv().await {
                 #[cfg(feature = "tracing")]
                 tracing::trace!("dequeued client event message for delivery");
@@ -151,17 +169,17 @@ impl WsIoClientRuntime {
                     notified.await;
                 }
             }
-        }));
+        });
 
         self.send_event_message_tx.store(Some(Arc::new(send_event_message_tx)));
 
         // Publish the queue before starting connections and their ready callbacks.
         let runtime = Arc::clone(self);
-        lifecycle_tasks.connection_loop = Some(tokio::task::spawn(async move {
+        let connection_loop = tokio::task::spawn(async move {
             // Owned by this connect() so a later connect() starts without backoff.
             let mut failures = 0_u32;
-            while runtime.running.load(Ordering::SeqCst) {
-                match runtime.run_connection().await {
+            while !run.cancel_token.is_cancelled() {
+                match runtime.run_connection(&run.cancel_token).await {
                     Ok(true) => failures = 0,
                     Ok(false) => failures = failures.saturating_add(1),
                     Err(_err) => {
@@ -175,63 +193,66 @@ impl WsIoClientRuntime {
                     },
                 }
 
-                if runtime.running.load(Ordering::SeqCst) {
-                    let cancel_token = runtime.cancel_token();
-                    let delay = reconnect_delay(
-                        runtime.config.reconnect_delay,
-                        runtime.config.max_reconnect_delay,
-                        failures,
-                    );
+                let delay = reconnect_delay(
+                    runtime.config.reconnect_delay,
+                    runtime.config.max_reconnect_delay,
+                    failures,
+                );
 
-                    #[cfg(feature = "tracing")]
-                    tracing::trace!(
-                        reconnect_delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
-                        failures,
-                        "waiting before reconnect"
-                    );
+                #[cfg(feature = "tracing")]
+                tracing::trace!(
+                    reconnect_delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+                    failures,
+                    "waiting before reconnect"
+                );
 
-                    select! {
-                        biased;
-                        () = cancel_token.cancelled() => {},
-                        () = sleep(delay) => {},
-                    }
+                select! {
+                    biased;
+                    () = run.cancel_token.cancelled() => break,
+                    () = sleep(delay) => {},
                 }
             }
-        }));
+        });
+
+        *lifecycle_tasks = Some(LifecycleTasks {
+            connection_loop,
+            send_event_message,
+        });
     }
 
-    async fn disconnect_inner(&self) {
+    async fn disconnect_inner(&self, run: &Arc<WsIoClientRun>) {
         let mut lifecycle_tasks = self.lifecycle_lock.lock().await;
 
-        if !self.running.swap(false, Ordering::SeqCst) {
+        if !Arc::ptr_eq(run, &self.current_run.load()) {
+            #[cfg(feature = "tracing")]
+            tracing::trace!("disconnect request ignored because its client run already stopped");
+            return;
+        }
+
+        let Some(tasks) = lifecycle_tasks.take() else {
             #[cfg(feature = "tracing")]
             tracing::trace!("disconnect request ignored because client is already stopped");
             return;
-        }
+        };
 
         #[cfg(feature = "tracing")]
         tracing::debug!("stopping client runtime");
 
         self.send_event_message_tx.store(None);
 
-        self.cancel_token.load().cancel();
+        run.cancel_token.cancel();
 
         // Drop the old receiver and its pending messages before another connect.
-        if let Some(send_event_message_task) = lifecycle_tasks.send_event_message.take() {
-            send_event_message_task.abort();
-            let _ = send_event_message_task.await;
-        }
-
-        if let Some(connection_loop_task) = lifecycle_tasks.connection_loop.take() {
-            let _ = connection_loop_task.await;
-        }
+        tasks.send_event_message.abort();
+        let _ = tasks.send_event_message.await;
+        let _ = tasks.connection_loop.await;
 
         #[cfg(feature = "tracing")]
         tracing::info!("client runtime stopped");
     }
 
     /// Returns whether the session became ready.
-    async fn run_connection(self: &Arc<Self>) -> WsIoResult<bool> {
+    async fn run_connection(self: &Arc<Self>, cancel_token: &CancellationToken) -> WsIoResult<bool> {
         #[cfg(feature = "tracing")]
         tracing::debug!(
             scheme = self.connect_url.scheme(),
@@ -245,7 +266,6 @@ impl WsIoClientRuntime {
             "starting WebSocket connection"
         );
 
-        let cancel_token = self.cancel_token();
         let mut request = self.connect_url.as_str().into_client_request()?;
         if let Some(modifier) = &self.config.request_modifier {
             #[cfg(feature = "tracing")]
@@ -379,10 +399,8 @@ impl WsIoClientRuntime {
     }
 
     pub(crate) async fn disconnect(self: &Arc<Self>) {
-        let runtime = Arc::clone(self);
-        self.disconnect_completion
-            .wait_or_spawn(async move || runtime.disconnect_inner().await)
-            .await;
+        let run = self.current_run.load_full();
+        run.request_disconnect(self).cancelled().await;
     }
 
     pub(crate) async fn emit<D: Serialize>(&self, event: &str, data: Option<&D>) -> WsIoResult<()> {
@@ -477,7 +495,10 @@ fn reconnect_delay(base: Duration, max: Option<Duration>, failures: u32) -> Dura
 mod tests {
     use std::{
         future::pending,
-        sync::atomic::AtomicUsize,
+        sync::atomic::{
+            AtomicUsize,
+            Ordering,
+        },
         time::Duration,
     };
 
@@ -670,6 +691,75 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancelling_the_public_token_keeps_the_session_running() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let client = WsIoClient::builder(format!("ws://{address}/test"))
+            .unwrap()
+            .build()
+            .unwrap();
+
+        timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
+        let mut server = accept(&listener).await;
+        send_packet(&mut server, &client, &WsIoPacket::new_init(None)).await;
+        recv_packet(&mut server, &client).await;
+        send_packet(&mut server, &client, &WsIoPacket::new_ready()).await;
+
+        client.cancel_token().cancel();
+        timeout(TEST_TIMEOUT, client.emit::<()>("after", None))
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(recv_packet(&mut server, &client).await.key.as_deref(), Some("after"));
+        drop(server);
+        timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn disconnect_during_packet_shutdown_leaves_the_queued_reconnect_running() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let release_close = CancellationToken::new();
+        let client = WsIoClient::builder(format!("ws://{address}/test"))
+            .unwrap()
+            .on_session_close({
+                let release_close = release_close.clone();
+                move |_| {
+                    let release_close = release_close.clone();
+                    async move {
+                        release_close.cancelled().await;
+                        Ok(())
+                    }
+                }
+            })
+            .build()
+            .unwrap();
+
+        timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
+        let stopping = client.cancel_token();
+        let mut server = accept(&listener).await;
+        send_packet(&mut server, &client, &WsIoPacket::new_disconnect()).await;
+        let drain = tokio::task::spawn(async move { while let Some(Ok(_)) = server.next().await {} });
+        timeout(TEST_TIMEOUT, stopping.cancelled()).await.unwrap();
+
+        // Queue the restart while the packet-triggered shutdown still owns the lifecycle lock.
+        let mut restart = Box::pin(client.0.connect_inner());
+        assert!(poll!(&mut restart).is_pending());
+        let mut stop = Box::pin(client.disconnect());
+        assert!(poll!(&mut stop).is_pending());
+        release_close.cancel();
+        timeout(TEST_TIMEOUT, async { tokio::join!(restart, stop) })
+            .await
+            .unwrap();
+
+        client.emit::<()>("after_restart", None).await.unwrap();
+        drop(listener);
+        timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
+        timeout(TEST_TIMEOUT, drain).await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
     async fn server_disconnect_packet_stops_the_runtime() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -684,13 +774,7 @@ mod tests {
         send_packet(&mut server, &client, &WsIoPacket::new_disconnect()).await;
         // Reading lets the server answer the client's Close so shutdown is not left to the timeout.
         let drain = tokio::task::spawn(async move { while let Some(Ok(_)) = server.next().await {} });
-        timeout(TEST_TIMEOUT, async {
-            while client.0.running.load(Ordering::SeqCst) {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
+        timeout(TEST_TIMEOUT, client.cancel_token().cancelled()).await.unwrap();
 
         // Joins the disconnect started by the packet.
         timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();

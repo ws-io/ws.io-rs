@@ -173,7 +173,7 @@ impl WsIoServerNamespaceBuilder {
     /// # Errors
     ///
     /// Fails if [`resolve_path`] or [`validate_transport_config`](crate::core::transport::validate_transport_config)
-    /// rejects the settings, or the path is already registered.
+    /// rejects the settings, the path is already registered, or the server has shut down.
     pub fn register(mut self) -> WsIoResult<Arc<WsIoServerNamespace>> {
         self.config.path = resolve_path(&self.config.path)?;
         self.config.settings.validate()?;

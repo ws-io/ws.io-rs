@@ -13,6 +13,7 @@ use std::{
 use foldhash::HashMap;
 use futures_util::future::join_all;
 use serde::Serialize;
+use tokio_util::task::TaskTracker;
 
 use crate::{
     config::WsIoServerConfig,
@@ -38,6 +39,8 @@ pub(crate) struct WsIoServerRuntime {
     pub(crate) config: WsIoServerConfig,
     connection_count: AtomicUsize,
     namespaces: parking_lot::RwLock<HashMap<String, Arc<WsIoServerNamespace>>>,
+    /// Shutdowns of namespaces already removed from `namespaces`, which server shutdown must still await.
+    removed_namespace_tracker: TaskTracker,
     shutdown_completion: Arc<WsIoLifecycleCompletionSlot>,
     running: AtomicBool,
 }
@@ -48,6 +51,7 @@ impl WsIoServerRuntime {
             config,
             connection_count: AtomicUsize::new(0),
             namespaces: parking_lot::RwLock::new(HashMap::default()),
+            removed_namespace_tracker: TaskTracker::new(),
             shutdown_completion: Arc::new(WsIoLifecycleCompletionSlot::default()),
             running: AtomicBool::new(true),
         })
@@ -68,6 +72,8 @@ impl WsIoServerRuntime {
         #[cfg(feature = "tracing")]
         tracing::info!(namespace_count = self.namespace_count(), "shutting down server runtime");
         join_all(self.clone_namespaces().iter().map(WsIoServerNamespace::shutdown)).await;
+        self.removed_namespace_tracker.close();
+        self.removed_namespace_tracker.wait().await;
 
         #[cfg(feature = "tracing")]
         tracing::info!("server runtime stopped");
@@ -149,7 +155,17 @@ impl WsIoServerRuntime {
 
     #[inline]
     pub(crate) fn insert_namespace(&self, namespace: Arc<WsIoServerNamespace>) -> WsIoResult<()> {
-        match self.namespaces.write().entry(namespace.path().to_owned()) {
+        let mut namespaces = self.namespaces.write();
+        // Checked under the write lock: shutdown stops running before snapshotting the map, so a
+        // registration either lands in that snapshot or sees the stopped state.
+        if !self.is_running() {
+            return Err(WsIoError::invalid_state(
+                "register namespace",
+                format_args!("not running"),
+            ));
+        }
+
+        match namespaces.entry(namespace.path().to_owned()) {
             Entry::Occupied(entry) => {
                 #[cfg(feature = "tracing")]
                 tracing::debug!(namespace = entry.key(), "refusing duplicate namespace registration");
@@ -179,10 +195,19 @@ impl WsIoServerRuntime {
     }
 
     pub(crate) async fn remove_namespace(&self, path: &str) {
-        let Some(namespace) = resolve_path(path)
-            .ok()
-            .and_then(|path| self.namespaces.write().remove(&path))
-        else {
+        // Removing and tracking under one lock keeps the namespace visible to server shutdown, either
+        // in its snapshot or in the tracker. The spawned task also finishes if this caller is dropped.
+        let shutdown_task = resolve_path(path).ok().and_then(|path| {
+            let mut namespaces = self.namespaces.write();
+            namespaces.remove(&path).map(|namespace| {
+                #[cfg(feature = "tracing")]
+                tracing::info!(namespace = namespace.path(), "removing namespace");
+                self.removed_namespace_tracker
+                    .spawn(async move { namespace.shutdown().await })
+            })
+        });
+
+        let Some(shutdown_task) = shutdown_task else {
             #[cfg(feature = "tracing")]
             tracing::trace!(
                 namespace = path,
@@ -192,9 +217,7 @@ impl WsIoServerRuntime {
             return;
         };
 
-        #[cfg(feature = "tracing")]
-        tracing::info!(namespace = namespace.path(), "removing namespace");
-        namespace.shutdown().await;
+        let _ = shutdown_task.await;
     }
 
     pub(crate) fn room_connection_count(&self, room_name: &str) -> u64 {
