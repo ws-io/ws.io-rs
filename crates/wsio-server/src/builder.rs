@@ -22,14 +22,10 @@ use crate::{
     runtime::WsIoServerRuntime,
 };
 
-// Structs
-
-/// A builder for configuring and creating a [`WsIoServer`].
+/// Configures and builds a [`WsIoServer`].
 ///
-/// Server-level settings are inherited by namespaces created from the server.
-/// Namespace builders may override most settings per namespace.
-///
-/// Configuration methods consume the builder and return the updated builder.
+/// Namespace builders start from these settings and can override all of them except
+/// [`Self::request_path`].
 #[derive(Debug)]
 #[must_use]
 pub struct WsIoServerBuilder {
@@ -60,10 +56,7 @@ impl WsIoServerBuilder {
         }
     }
 
-    // Public methods
-    /// Sets the default maximum number of concurrent broadcast sends.
-    ///
-    /// Namespace builders inherit this value. `0` means unlimited concurrency.
+    /// Sets the maximum number of concurrent sends per broadcast; `0` means unlimited.
     pub fn broadcast_concurrency_limit(mut self, broadcast_concurrency_limit: usize) -> Self {
         self.config.broadcast_concurrency_limit = broadcast_concurrency_limit;
         self
@@ -73,8 +66,8 @@ impl WsIoServerBuilder {
     ///
     /// # Errors
     ///
-    /// Returns an error if channel capacity is invalid, the outgoing limit is zero,
-    /// or the write buffer cannot accommodate the outgoing limit and required overhead.
+    /// Fails if [`validate_transport_config`] rejects the channel capacity, outgoing
+    /// limit, or WebSocket configuration.
     pub fn build(self) -> Result<WsIoServer> {
         validate_transport_config(
             &self.config.websocket_config,
@@ -85,159 +78,114 @@ impl WsIoServerBuilder {
         Ok(WsIoServer(WsIoServerRuntime::new(self.config)))
     }
 
-    /// Sets the default message capacity of each internal channel.
+    /// Sets the message capacity of each per-connection queue (incoming events and outgoing messages).
     ///
-    /// Defaults to `2048`. Must be between 1 and [`tokio::sync::Semaphore::MAX_PERMITS`].
-    /// This limits message count, not bytes, and is independent of WebSocket buffer sizes.
-    /// Namespace builders inherit this value and may override it.
+    /// Must be between 1 and [`tokio::sync::Semaphore::MAX_PERMITS`]. Counts messages, not bytes.
     pub fn channel_capacity(mut self, channel_capacity: usize) -> Self {
         self.config.channel_capacity = channel_capacity;
         self
     }
 
-    /// Sets the default maximum duration for waiting for the next WebSocket message on a ready connection.
+    /// Sets how long a ready connection may wait for its next WebSocket message; `None` disables it.
     ///
-    /// Packet processing time is excluded. Defaults to 90 seconds; `None` disables the timeout.
-    /// `Some(Duration::ZERO)` does not disable the timeout.
-    /// Namespace builders inherit this value and may override it.
+    /// Packet processing time is not counted, and `Some(Duration::ZERO)` does not disable the timeout.
     pub fn connection_idle_timeout(mut self, duration: Option<Duration>) -> Self {
         self.config.connection_idle_timeout = duration;
         self
     }
 
-    /// Sets the default timeout for each disconnect phase: preparing and queueing the
-    /// protocol packet, then waiting for transport shutdown after cancellation.
+    /// Sets the timeout of each disconnect phase: queueing the protocol Disconnect, then waiting
+    /// for transport shutdown after cancellation.
     ///
-    /// Defaults to 5 seconds. Cleanup callbacks have their own timeouts.
-    /// A disconnect may take up to two phases; zero requests no grace period.
-    /// Namespace builders inherit this value and may override it.
+    /// A disconnect may take up to two phases; zero requests no grace period. Close handlers
+    /// are limited separately by [`Self::on_close_handler_timeout`].
     pub fn disconnect_timeout(mut self, duration: Duration) -> Self {
         self.config.disconnect_timeout = duration;
         self
     }
 
-    /// Sets the default maximum duration for a matched HTTP request's WebSocket
-    /// upgrade.
-    ///
-    /// The timeout wraps the HTTP adapter's upgrade future. Namespace builders
-    /// inherit this value and may override it.
+    /// Sets the timeout for the HTTP upgrade of a request accepted by the ws.io adapter.
     pub fn http_request_upgrade_timeout(mut self, duration: Duration) -> Self {
         self.config.http_request_upgrade_timeout = duration;
         self
     }
 
-    /// Sets the default maximum duration for init-request handlers.
-    ///
-    /// This limits the init-request callback configured on namespace builders created
-    /// with [`WsIoServer::new_namespace_builder`].
+    /// Sets the timeout for the namespace init-request handler (`with_init_request`).
     pub fn init_request_handler_timeout(mut self, duration: Duration) -> Self {
         self.config.init_request_handler_timeout = duration;
         self
     }
 
-    /// Sets the default maximum duration for init-response handlers.
-    ///
-    /// This limits the init-response callback configured on namespace builders created
-    /// with [`WsIoServer::new_namespace_builder`].
+    /// Sets the timeout for the namespace init-response handler (`with_init_response`).
     pub fn init_response_handler_timeout(mut self, duration: Duration) -> Self {
         self.config.init_response_handler_timeout = duration;
         self
     }
 
-    /// Sets the default maximum duration for waiting for a client init response.
+    /// Sets how long to wait for the client init response before closing the connection.
     ///
-    /// This starts when the connection begins waiting for the client response,
-    /// before the server init packet is queued for sending. Namespace builders
-    /// inherit this value and may override it.
+    /// The timer starts before the server init packet is queued.
     pub fn init_response_timeout(mut self, duration: Duration) -> Self {
         self.config.init_response_timeout = duration;
         self
     }
 
-    /// Sets the default maximum outgoing Binary payload size after packet transformation, excluding frame headers.
+    /// Sets the maximum outgoing Binary payload after encoding and transformation, excluding frame headers.
     ///
-    /// Defaults to 2 MiB; zero is rejected. The limit applies after codec encoding
-    /// and transformation, before queueing. The write buffer must fit this limit
-    /// plus its configured write threshold and [`OUTGOING_FRAME_OVERHEAD`](crate::core::transport::OUTGOING_FRAME_OVERHEAD) bytes.
-    /// Messages are not fragmented; the peer must accept a frame of this size.
-    /// Large broadcasts can leave a large retained write buffer on each connection.
-    /// Namespace builders inherit this value and may override it.
+    /// Larger packets are rejected before queueing. Messages are not fragmented, so the peer must
+    /// accept frames of this size. The write buffer must fit this limit plus its write threshold and
+    /// [`OUTGOING_FRAME_OVERHEAD`](crate::core::transport::OUTGOING_FRAME_OVERHEAD); large broadcasts
+    /// can leave a buffer this large retained on each connection.
     pub fn max_outgoing_message_size(mut self, max_outgoing_message_size: usize) -> Self {
         self.config.max_outgoing_message_size = max_outgoing_message_size;
         self
     }
 
-    /// Sets the default maximum duration for namespace middleware.
-    ///
-    /// This limits the middleware callback configured on namespace builders created
-    /// with [`WsIoServer::new_namespace_builder`].
+    /// Sets the timeout for namespace middleware (`with_middleware`).
     pub fn middleware_execution_timeout(mut self, duration: Duration) -> Self {
         self.config.middleware_execution_timeout = duration;
         self
     }
 
-    /// Sets the default maximum duration for per-connection close handlers.
-    ///
-    /// This applies to handlers registered through
-    /// [`on_close`](crate::connection::WsIoServerConnection::on_close).
+    /// Sets the timeout for handlers registered with [`on_close`](crate::connection::WsIoServerConnection::on_close).
     pub fn on_close_handler_timeout(mut self, duration: Duration) -> Self {
         self.config.on_close_handler_timeout = duration;
         self
     }
 
-    /// Sets the default maximum duration for namespace on-connect handlers.
-    ///
-    /// This limits the on-connect callback configured on namespace builders created
-    /// with [`WsIoServer::new_namespace_builder`].
+    /// Sets the timeout for the namespace on-connect handler (`on_connect`).
     pub fn on_connect_handler_timeout(mut self, duration: Duration) -> Self {
         self.config.on_connect_handler_timeout = duration;
         self
     }
 
-    /// Sets the default packet codec for namespaces.
-    ///
-    /// The codec handles ws.io protocol packets and init payload data. Namespace
-    /// builders inherit this value and may override it.
+    /// Sets the codec for protocol packets and payload data; clients must use the same codec.
     pub fn packet_codec(mut self, packet_codec: WsIoPacketCodec) -> Self {
         self.config.packet_codec = packet_codec;
         self
     }
 
-    /// Sets the default packet transformer for namespaces.
-    ///
-    /// A namespace builder may override it for that namespace only.
+    /// Sets the transformer applied to each complete encoded packet; clients must use the same transformer.
     pub fn packet_transformer(mut self, packet_transformer: WsIoPacketTransformer) -> Self {
         self.config.packet_transformer = packet_transformer;
         self
     }
 
-    /// Sets the HTTP request path handled by the server adapter, normalized and validated with [`resolve_path`].
+    /// Sets the HTTP request path handled by the adapters, normalized and validated with [`resolve_path`].
     ///
-    /// Requests with a different URI path pass through to the wrapped service.
-    /// Client namespace selection is carried separately in the `namespace` query
-    /// parameter.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the path contains unsupported characters or `.` or `..` segments.
+    /// Other paths go to the inner service. Clients select a namespace with the `namespace` query parameter.
     pub fn request_path(mut self, request_path: impl AsRef<str>) -> Result<Self> {
         self.config.request_path = resolve_path(request_path.as_ref())?;
         Ok(self)
     }
 
-    /// Replaces the default Tungstenite WebSocket configuration.
-    ///
-    /// Namespace builders inherit this value. It controls transport limits and
-    /// buffer sizes independently of [`Self::channel_capacity`].
+    /// Replaces the Tungstenite WebSocket configuration, which defaults to [`default_websocket_config`].
     pub fn websocket_config(mut self, websocket_config: WebSocketConfig) -> Self {
         self.config.websocket_config = websocket_config;
         self
     }
 
-    /// Mutates the current default Tungstenite WebSocket configuration in place.
-    ///
-    /// The closure `f` runs once synchronously with a mutable borrow of the configuration.
-    /// This preserves fields that the closure does not change.
+    /// Edits the current Tungstenite WebSocket configuration in place.
     pub fn websocket_config_mut<F: FnOnce(&mut WebSocketConfig)>(mut self, f: F) -> Self {
         f(&mut self.config.websocket_config);
         self

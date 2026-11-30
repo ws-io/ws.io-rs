@@ -36,7 +36,6 @@ use crate::{
     },
 };
 
-// Enums
 #[repr(u8)]
 #[derive(Debug, Eq, IntoPrimitive, PartialEq, TryFromPrimitive)]
 pub(crate) enum WsIoServerRuntimeStatus {
@@ -45,7 +44,6 @@ pub(crate) enum WsIoServerRuntimeStatus {
     Stopping,
 }
 
-// Structs
 #[derive(Debug)]
 pub(crate) struct WsIoServerRuntime {
     pub(crate) config: WsIoServerConfig,
@@ -66,7 +64,6 @@ impl WsIoServerRuntime {
         })
     }
 
-    // Private methods
     #[inline]
     fn clone_namespaces(&self) -> Vec<Arc<WsIoServerNamespace>> {
         self.namespaces.read().values().cloned().collect()
@@ -94,7 +91,6 @@ impl WsIoServerRuntime {
         tracing::info!("server runtime stopped");
     }
 
-    // Protected methods
     #[inline]
     pub(crate) fn connection_count(&self) -> usize {
         self.connection_count.load(Ordering::Relaxed)
@@ -152,7 +148,8 @@ impl WsIoServerRuntime {
 
     #[inline]
     pub(crate) fn get_namespace(&self, path: &str) -> Option<Arc<WsIoServerNamespace>> {
-        self.namespaces.read().get(&resolve_path(path).ok()?).cloned()
+        let path = resolve_path(path).ok()?;
+        self.namespaces.read().get(&path).cloned()
     }
 
     #[inline]

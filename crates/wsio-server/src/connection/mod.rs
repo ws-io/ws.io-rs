@@ -71,7 +71,6 @@ use crate::{
     },
 };
 
-// Enums
 #[repr(u8)]
 #[derive(Debug, Eq, IntoPrimitive, PartialEq, TryFromPrimitive)]
 enum ConnectionState {
@@ -84,7 +83,6 @@ enum ConnectionState {
     Ready,
 }
 
-// Structs
 pub struct WsIoServerConnection {
     cancel_token: CancellationToken,
     event_dispatcher_task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -219,7 +217,6 @@ impl WsIoServerConnection {
         )
     }
 
-    // Private methods
     #[inline]
     async fn handle_event_packet(self: &Arc<Self>, packet: WsIoPacket) -> Result<()> {
         #[cfg(feature = "tracing")]
@@ -230,16 +227,14 @@ impl WsIoServerConnection {
             "received client event packet"
         );
 
-        let cancel_token = self.cancel_token();
         select! {
             biased;
-            () = cancel_token.cancelled() => Ok(()),
+            () = self.cancel_token.cancelled() => Ok(()),
             result = self.event_queue_tx.send(packet) => result.map_err(|_| anyhow!("event dispatcher is closed")),
         }
     }
 
     async fn handle_init_packet(self: &Arc<Self>, packet_data: Option<&[u8]>) -> Result<()> {
-        // Verify current state; only valid from AwaitingInit → Initiating
         let state = self.state.get();
         if state == ConnectionState::AwaitingInit {
             self.state.try_transition(state, ConnectionState::Initiating)?;
@@ -257,10 +252,8 @@ impl WsIoServerConnection {
         #[cfg(feature = "tracing")]
         tracing::debug!(connection_id = self.id, "received client init packet");
 
-        // Abort init-timeout task
         abort_locked_task(&self.init_timeout_task).await;
 
-        // Invoke init_response_handler with timeout protection if configured
         if let Some(init_response_handler) = &self.namespace.config.init_response_handler {
             match timeout(
                 self.namespace.config.init_response_handler_timeout,
@@ -282,11 +275,9 @@ impl WsIoServerConnection {
             }
         }
 
-        // Activate connection
         self.state
             .try_transition(ConnectionState::Initiating, ConnectionState::Activating)?;
 
-        // Invoke middleware with timeout protection if configured
         if let Some(middleware) = &self.namespace.config.middleware {
             match timeout(
                 self.namespace.config.middleware_execution_timeout,
@@ -302,13 +293,12 @@ impl WsIoServerConnection {
                 },
             }
 
-            // Ensure connection is still in Activating state
+            // Abort before on-connect if middleware closed the connection.
             self.state.ensure(ConnectionState::Activating, |state| {
                 format!("Cannot activate connection in invalid state: {state:?}")
             })?;
         }
 
-        // Invoke on_connect_handler with timeout protection if configured
         if let Some(on_connect_handler) = &self.namespace.config.on_connect_handler {
             match timeout(
                 self.namespace.config.on_connect_handler_timeout,
@@ -332,11 +322,9 @@ impl WsIoServerConnection {
 
         self.send_packet(&WsIoPacket::new_ready()).await?;
 
-        // Transition state to Ready
         self.state
             .try_transition(ConnectionState::Activating, ConnectionState::Ready)?;
 
-        // Insert connection into namespace
         if !self.namespace.insert_connection(self) {
             bail!("Cannot initialize connection while namespace is shutting down");
         }
@@ -344,9 +332,7 @@ impl WsIoServerConnection {
         #[cfg(feature = "tracing")]
         tracing::debug!(connection_id = self.id, "server connection is ready");
 
-        // Invoke on_ready_handler if configured
         if let Some(on_ready_handler) = self.namespace.config.on_ready_handler.clone() {
-            // Run handler asynchronously in a detached task
             self.spawn_task(on_ready_handler(Arc::clone(self)));
         }
 
@@ -358,12 +344,10 @@ impl WsIoServerConnection {
             .await
     }
 
-    // Protected methods
     pub(super) async fn cleanup(self: &Arc<Self>) {
         #[cfg(feature = "tracing")]
         tracing::debug!(connection_id = self.id, "cleaning up server connection");
 
-        // Set connection state to Closing
         self.state.store(ConnectionState::Closing);
 
         // Revoke work immediately, including when the transport closed independently.
@@ -376,20 +360,16 @@ impl WsIoServerConnection {
             let _ = event_dispatcher_task.await;
         }
 
-        // Remove connection from namespace
         self.namespace.remove_connection(self.id);
 
-        // Leave all joined rooms
         // Closing rejects new joins; taking the same lock also waits for accepted joins to finish both index updates.
         let joined_rooms = mem::take(&mut *self.joined_rooms.lock());
         for room_name in &joined_rooms {
             self.namespace.remove_connection_id_from_room(room_name, self.id);
         }
 
-        // Abort init-timeout task
         abort_locked_task(&self.init_timeout_task).await;
 
-        // Invoke on_close_handler with timeout protection if configured
         let on_close_handler = self.on_close_handler.lock().await.take();
         if let Some(on_close_handler) = on_close_handler
             && let Err(_err) = timeout(
@@ -402,7 +382,6 @@ impl WsIoServerConnection {
             tracing::warn!(connection_id = self.id, error = %_err, "server close handler timed out");
         }
 
-        // Set connection state to Closed
         self.state.store(ConnectionState::Closed);
 
         #[cfg(feature = "tracing")]
@@ -418,7 +397,6 @@ impl WsIoServerConnection {
     }
 
     pub(super) async fn handle_incoming_packet(self: &Arc<Self>, encoded_packet: Bytes) -> Result<()> {
-        // TODO: lazy load
         let packet = {
             let encoded_packet = self.namespace.config.packet_transformer.decode(encoded_packet).await?;
             match self.namespace.config.packet_codec.decode(&encoded_packet) {
@@ -445,7 +423,6 @@ impl WsIoServerConnection {
     }
 
     pub(super) async fn init(self: &Arc<Self>) -> Result<()> {
-        // Verify current state; only valid Created
         self.state.ensure(ConnectionState::Created, |state| {
             format!("Cannot init connection in invalid state: {state:?}")
         })?;
@@ -453,7 +430,6 @@ impl WsIoServerConnection {
         #[cfg(feature = "tracing")]
         tracing::debug!(connection_id = self.id, "initializing server connection");
 
-        // Generate init request data if init request handler is configured
         let init_request_data = if let Some(init_request_handler) = &self.namespace.config.init_request_handler {
             match timeout(
                 self.namespace.config.init_request_handler_timeout,
@@ -477,11 +453,9 @@ impl WsIoServerConnection {
             None
         };
 
-        // Transition state to AwaitingInit
         self.state
             .try_transition(ConnectionState::Created, ConnectionState::AwaitingInit)?;
 
-        // Spawn init-response-timeout watchdog to close connection if init not received in time
         let connection = Arc::clone(self);
         *self.init_timeout_task.lock().await = Some(tokio::task::spawn(async move {
             sleep(connection.namespace.config.init_response_timeout).await;
@@ -496,7 +470,6 @@ impl WsIoServerConnection {
             }
         }));
 
-        // Send init packet
         self.send_packet(&WsIoPacket::new_init(init_request_data)).await
     }
 
@@ -567,16 +540,12 @@ impl WsIoServerConnection {
         }));
     }
 
-    // Public methods
-
     /// Requests transport closure without sending a ws.io protocol Disconnect.
     ///
     /// Unlike [`Self::disconnect`], this allows a running ws.io client to reconnect
     /// automatically. Event dispatch and managed tasks are signaled to stop immediately.
     /// This method does not wait for transport shutdown or connection cleanup.
-    #[inline]
     pub fn close(&self) {
-        // Skip if connection is already Closing or Closed, otherwise set connection state to Closing
         match self.state.get() {
             ConnectionState::Closed | ConnectionState::Closing => return,
             _state @ (ConnectionState::Activating
@@ -593,7 +562,7 @@ impl WsIoServerConnection {
         // Revoke event dispatch and managed tasks before waiting for transport shutdown.
         self.cancel_token.cancel();
 
-        // Send websocket close frame to initiate graceful shutdown
+        // Best effort: if the queue is full, cancellation still ends the transport after the grace period.
         let _ = self.message_tx.try_send(Arc::new(Message::Close(None)));
     }
 
@@ -645,22 +614,18 @@ impl WsIoServerConnection {
     }
 
     #[cfg(feature = "connection-extensions")]
-    #[inline]
     pub fn extensions(&self) -> &ConnectionExtensions {
         &self.extensions
     }
 
-    #[inline]
     pub fn headers(&self) -> &HeaderMap {
         &self.headers
     }
 
-    #[inline]
     pub fn id(&self) -> u64 {
         self.id
     }
 
-    #[inline]
     pub fn is_ready(&self) -> bool {
         self.state.is(ConnectionState::Ready)
     }
@@ -705,7 +670,6 @@ impl WsIoServerConnection {
         }
     }
 
-    #[inline]
     pub fn namespace(&self) -> Arc<WsIoServerNamespace> {
         Arc::clone(&self.namespace)
     }
@@ -738,7 +702,6 @@ impl WsIoServerConnection {
         *self.on_close_handler.lock().await = Some(Box::new(move |connection| Box::pin(handler(connection))));
     }
 
-    #[inline]
     pub fn request_uri(&self) -> &Uri {
         &self.request_uri
     }
@@ -746,7 +709,6 @@ impl WsIoServerConnection {
     /// Returns the server if its runtime is still alive.
     ///
     /// Holding a connection does not keep the server runtime alive.
-    #[inline]
     pub fn server(&self) -> Option<WsIoServer> {
         self.namespace.server()
     }
@@ -760,7 +722,6 @@ impl WsIoServerConnection {
     }
 }
 
-// Constants/Statics
 static NEXT_CONNECTION_ID: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(test)]

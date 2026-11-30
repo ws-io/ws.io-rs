@@ -5,7 +5,6 @@ use tower_layer::Layer;
 use super::super::service::WsIoServerService;
 use crate::runtime::WsIoServerRuntime;
 
-// Structs
 #[derive(Debug, Clone)]
 pub struct WsIoServerLayer {
     runtime: Arc<WsIoServerRuntime>,

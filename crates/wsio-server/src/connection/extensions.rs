@@ -8,7 +8,6 @@ use std::{
 
 use kikiutils::types::fx_collections::FxHashMap;
 
-// Structs
 #[derive(Debug)]
 pub struct ConnectionExtensions {
     inner: parking_lot::RwLock<FxHashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
@@ -22,7 +21,6 @@ impl ConnectionExtensions {
         }
     }
 
-    // Public methods
     #[inline]
     pub fn clear<T: Send + Sync + 'static>(&self) {
         // Bind the removed value so it drops after the write lock is released.

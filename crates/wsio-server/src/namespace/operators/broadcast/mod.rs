@@ -21,7 +21,6 @@ use crate::{
     core::packet::WsIoPacket,
 };
 
-// Structs
 #[derive(Debug, Clone)]
 #[must_use]
 pub struct WsIoServerNamespaceBroadcastOperator {
@@ -42,7 +41,6 @@ impl WsIoServerNamespaceBroadcastOperator {
         }
     }
 
-    // Private methods
     async fn for_each_target_connections<F, Fut>(&self, f: F)
     where
         F: Fn(Arc<WsIoServerConnection>) -> Fut + Send + Sync + 'static,
@@ -108,7 +106,6 @@ impl WsIoServerNamespaceBroadcastOperator {
         target_connection_ids
     }
 
-    // Public methods
     pub async fn close(self) {
         #[cfg(feature = "tracing")]
         tracing::debug!(

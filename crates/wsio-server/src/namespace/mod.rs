@@ -73,7 +73,6 @@ use crate::{
     },
 };
 
-// Enums
 #[repr(u8)]
 #[derive(Debug, Eq, IntoPrimitive, PartialEq, TryFromPrimitive)]
 enum NamespaceStatus {
@@ -82,7 +81,6 @@ enum NamespaceStatus {
     Stopping,
 }
 
-// Structs
 #[derive(Debug)]
 pub struct WsIoServerNamespace {
     pub(crate) cancel_token: CancellationToken,
@@ -109,7 +107,6 @@ impl WsIoServerNamespace {
         })
     }
 
-    // Private methods
     async fn handle_upgraded_request(
         self: &Arc<Self>,
         headers: HeaderMap,
@@ -123,12 +120,10 @@ impl WsIoServerNamespace {
             "handling upgraded WebSocket request"
         );
 
-        // Create ws stream
         let mut ws_stream =
             WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, Some(self.config.websocket_config))
                 .await;
 
-        // Check runtime and namespace status
         let runtime_status = self.runtime.upgrade().map(|runtime| runtime.status.get());
         if runtime_status != Some(WsIoServerRuntimeStatus::Running) || !self.status.is(NamespaceStatus::Running) {
             #[cfg(feature = "tracing")]
@@ -159,7 +154,6 @@ impl WsIoServerNamespace {
             return Ok(());
         }
 
-        // Create connection
         let (connection, mut message_rx, event_queue_rx) =
             WsIoServerConnection::new(headers, Arc::clone(self), request_uri);
 
@@ -172,7 +166,6 @@ impl WsIoServerNamespace {
             "accepted WebSocket connection"
         );
 
-        // Split ws stream and spawn read and write tasks
         let (mut ws_stream_writer, mut ws_stream_reader) = ws_stream.split();
         let connection_clone = Arc::clone(&connection);
         let connection_idle_timeout = self.config.connection_idle_timeout;
@@ -296,7 +289,6 @@ impl WsIoServerNamespace {
             },
         }
 
-        // Cleanup connection
         connection.cleanup().await;
 
         #[cfg(feature = "tracing")]
@@ -331,9 +323,13 @@ impl WsIoServerNamespace {
         tracing::info!(namespace = self.config.path, "namespace stopped");
     }
 
-    // Protected methods
     #[inline]
     pub(crate) fn add_connection_id_to_room(&self, room_name: &str, connection_id: u64) {
+        if let Some(mut room) = self.rooms.get_mut(room_name) {
+            room.insert(connection_id);
+            return;
+        }
+
         self.rooms
             .entry(room_name.to_owned())
             .or_default()
@@ -448,14 +444,12 @@ impl WsIoServerNamespace {
         self.rooms.remove_if(room_name, |_, entry| entry.is_empty());
     }
 
-    // Public methods
     pub async fn close_all(self: &Arc<Self>) {
         WsIoServerNamespaceBroadcastOperator::new(Arc::clone(self))
             .close()
             .await;
     }
 
-    #[inline]
     pub fn connection_count(&self) -> usize {
         self.connections.len()
     }
@@ -466,10 +460,6 @@ impl WsIoServerNamespace {
             .await
     }
 
-    /// Encodes and queues an event without waiting for peer receipt.
-    ///
-    /// The transformed packet must fit the configured outgoing message limit.
-    /// Success is not a delivery acknowledgement; disconnected broadcast targets may be skipped.
     pub async fn emit<D: Serialize>(self: &Arc<Self>, event: impl AsRef<str>, data: Option<&D>) -> Result<()> {
         WsIoServerNamespaceBroadcastOperator::new(Arc::clone(self))
             .emit(event, data)
@@ -484,12 +474,10 @@ impl WsIoServerNamespace {
         WsIoServerNamespaceBroadcastOperator::new(Arc::clone(self)).except(room_names)
     }
 
-    #[inline]
     pub fn path(&self) -> &str {
         &self.config.path
     }
 
-    /// Returns the number of connections in a room in this namespace, or zero if it does not exist.
     #[inline]
     pub fn room_connection_count(&self, room_name: impl AsRef<str>) -> u64 {
         self.rooms.get(room_name.as_ref()).map_or(0, |room| room.len())
@@ -498,7 +486,6 @@ impl WsIoServerNamespace {
     /// Returns the server if its runtime is still alive.
     ///
     /// Holding a namespace does not keep the server runtime alive.
-    #[inline]
     pub fn server(&self) -> Option<WsIoServer> {
         self.runtime.upgrade().map(WsIoServer)
     }

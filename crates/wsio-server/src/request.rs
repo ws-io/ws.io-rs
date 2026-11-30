@@ -17,7 +17,6 @@ use url::form_urlencoded;
 
 use crate::runtime::WsIoServerRuntime;
 
-// Functions
 #[inline]
 fn check_header_token<ReqBody>(request: &Request<ReqBody>, name: HeaderName, expected_token: &str) -> bool {
     request.headers().get_all(name).iter().any(|value| {
@@ -33,7 +32,6 @@ pub(super) fn dispatch_request<ReqBody, ResBody: Default, E: Send>(
     request: &mut Request<ReqBody>,
     runtime: &WsIoServerRuntime,
 ) -> Result<Response<ResBody>, E> {
-    // Check method
     if request.method() != Method::GET {
         #[cfg(feature = "tracing")]
         tracing::trace!(
@@ -87,7 +85,6 @@ pub(super) fn dispatch_request<ReqBody, ResBody: Default, E: Send>(
         return respond(StatusCode::BAD_REQUEST);
     };
 
-    // Get namespace path
     let Some((_, namespace_path)) = request
         .uri()
         .query()
@@ -102,19 +99,18 @@ pub(super) fn dispatch_request<ReqBody, ResBody: Default, E: Send>(
         return respond(StatusCode::BAD_REQUEST);
     };
 
-    let namespace_path = namespace_path.into_owned();
-
-    // Get namespace
     let Some(namespace) = runtime.get_namespace(&namespace_path) else {
         #[cfg(feature = "tracing")]
         tracing::trace!(namespace = %namespace_path, "rejecting WebSocket request for unknown namespace");
         return respond(StatusCode::NOT_FOUND);
     };
 
-    // Upgrade
     let Some(on_upgrade) = request.extensions_mut().remove::<OnUpgrade>() else {
         #[cfg(feature = "tracing")]
-        tracing::debug!(namespace = %namespace_path, "rejecting WebSocket request without upgrade extension");
+        tracing::debug!(
+            namespace = namespace.path(),
+            "rejecting WebSocket request without upgrade extension"
+        );
         return respond(StatusCode::INTERNAL_SERVER_ERROR);
     };
 
@@ -125,7 +121,7 @@ pub(super) fn dispatch_request<ReqBody, ResBody: Default, E: Send>(
     );
 
     #[cfg(feature = "tracing")]
-    tracing::debug!(namespace = %namespace_path, "accepted WebSocket upgrade request");
+    tracing::debug!(namespace = namespace.path(), "accepted WebSocket upgrade request");
     Ok(response.map(|()| ResBody::default()))
 }
 

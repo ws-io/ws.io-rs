@@ -32,7 +32,6 @@ use crate::{
     runtime::WsIoServerRuntime,
 };
 
-// Structs
 /// An empty HTTP response body used by the standalone service.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct EmptyBody;
@@ -41,17 +40,14 @@ impl Body for EmptyBody {
     type Data = Bytes;
     type Error = Infallible;
 
-    #[inline]
     fn is_end_stream(&self) -> bool {
         true
     }
 
-    #[inline]
     fn poll_frame(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
         Poll::Ready(None)
     }
 
-    #[inline]
     fn size_hint(&self) -> SizeHint {
         SizeHint::with_exact(0)
     }
@@ -76,8 +72,8 @@ impl<ReqBody> HyperService<Request<ReqBody>> for NotFoundService {
 
 /// Handles ws.io requests and forwards other requests to the inner service.
 ///
-/// Supports Hyper and Tower. The default inner service returns 404 responses
-/// for use without another HTTP application.
+/// Implements Hyper's or Tower's service trait to match the inner service.
+/// Hyper connections must enable `.with_upgrades()` for WebSocket upgrades to complete.
 #[derive(Debug, Clone)]
 pub struct WsIoServerService<S = NotFoundService> {
     pub(super) inner: S,

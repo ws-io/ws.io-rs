@@ -33,16 +33,10 @@ use self::{
     runtime::WsIoServerRuntime,
 };
 
-// Structs
 #[derive(Debug, Clone)]
 pub struct WsIoServer(Arc<WsIoServerRuntime>);
 
 impl WsIoServer {
-    // Public methods
-    /// Creates a server builder using the no-op packet transformer.
-    ///
-    /// Use [`WsIoServerBuilder::packet_transformer`] to configure the global
-    /// transformer. Namespace builders can override it individually.
     pub fn builder() -> WsIoServerBuilder {
         WsIoServerBuilder::new()
     }
@@ -51,7 +45,6 @@ impl WsIoServer {
         self.0.close_all().await;
     }
 
-    #[inline]
     pub fn connection_count(&self) -> usize {
         self.0.connection_count()
     }
@@ -60,10 +53,9 @@ impl WsIoServer {
         self.0.disconnect_all().await;
     }
 
-    /// Encodes and queues an event without waiting for peer receipt.
+    /// Broadcasts to every registered namespace with
+    /// [`WsIoServerNamespaceBroadcastOperator::emit`](crate::namespace::operators::broadcast::WsIoServerNamespaceBroadcastOperator::emit).
     ///
-    /// The transformed packet must fit the configured outgoing message limit.
-    /// Success is not a delivery acknowledgement; disconnected broadcast targets may be skipped.
     /// An error from one namespace does not roll back sends accepted by other namespaces.
     pub async fn emit<D: Serialize>(&self, event: impl AsRef<str>, data: Option<&D>) -> Result<()> {
         self.0.emit(event.as_ref(), data).await
@@ -79,7 +71,6 @@ impl WsIoServer {
         self.0.get_namespace(path.as_ref())
     }
 
-    #[inline]
     pub fn namespace_count(&self) -> usize {
         self.0.namespace_count()
     }
@@ -96,26 +87,16 @@ impl WsIoServer {
         self.0.remove_namespace(path.as_ref()).await;
     }
 
-    /// Returns the total number of connections in rooms with this name across registered namespaces.
-    ///
-    /// Returns zero if no matching room exists. Concurrent membership changes are not an atomic snapshot.
+    /// Sums the room's connection count across namespaces; not an atomic snapshot.
     #[inline]
     pub fn room_connection_count(&self, room_name: impl AsRef<str>) -> u64 {
         self.0.room_connection_count(room_name.as_ref())
     }
 
-    /// Creates a standalone Hyper and Tower service.
-    ///
-    /// Requests outside the configured request path receive a 404 response.
-    /// Enable HTTP upgrades on the Hyper connection with `.with_upgrades()`.
     pub fn service(&self) -> WsIoServerService {
         self.service_with_inner(NotFoundService)
     }
 
-    /// Creates an HTTP service that forwards non-ws.io requests to `inner`.
-    ///
-    /// The inner service determines whether this implements Hyper or Tower's
-    /// service trait. Its response body must implement [`Default`].
     pub fn service_with_inner<S>(&self, inner: S) -> WsIoServerService<S> {
         WsIoServerService::new(inner, Arc::clone(&self.0))
     }
