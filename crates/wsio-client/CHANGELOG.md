@@ -1,5 +1,63 @@
 # Changelog
 
+## 1.0.0 - 2026-11-30T13:33:09Z
+
+[compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-client-v0.12.0...wsio-client-v1.0.0)
+
+### ✅ Tests
+
+- *(client)* merge builder rejection tests into one table ([07b74ea](https://github.com/ws-io/ws.io-rs/commit/07b74eab38d9a7b00a36050c7f64502059476dca))
+
+### 🎨 Styles
+
+- apply dylint, clippy, and mordant fixes ([809f0d7](https://github.com/ws-io/ws.io-rs/commit/809f0d71f5b5604764e67789b2b3124bc8000daf))
+
+### 🏡 Chore
+
+- *(cargo)* fill crate descriptions ([d2a6b55](https://github.com/ws-io/ws.io-rs/commit/d2a6b559a1a94ce5f4136c8a4a34b741f6f0fe16))
+- *(cargo)* [**breaking**] sync crate manifests with the template ([d8b9dfb](https://github.com/ws-io/ws.io-rs/commit/d8b9dfb24bde814464f4f051b2b9b586503a992a))
+- upgrade deps ([8a82536](https://github.com/ws-io/ws.io-rs/commit/8a825369663d676bc42b9f9e8f28c297b082aa13))
+- upgrade deps ([5dd6579](https://github.com/ws-io/ws.io-rs/commit/5dd65796ebc1619d64d08816ee7f22b52a39509e))
+
+### 💅 Refactors
+
+- trim docs to non-obvious behavior and tighten tests ([2c6114c](https://github.com/ws-io/ws.io-rs/commit/2c6114c5c13771afbe4a4cab41ae07256b07aa71))
+- *(core)* share the inbound event dispatch loop ([4e4da12](https://github.com/ws-io/ws.io-rs/commit/4e4da122023f9f33780a0351b883bf0f3daeb63f))
+- trim redundant docs and tests across crates ([0b959b6](https://github.com/ws-io/ws.io-rs/commit/0b959b6c3fef78e796ff668538595760f8568ab2))
+- merge redundant lifecycle states ([d9adbe5](https://github.com/ws-io/ws.io-rs/commit/d9adbe58cfd6582ee9740fc176eaa7110c91343f))
+- inline test modules and flatten single-file module directories ([5f56b1a](https://github.com/ws-io/ws.io-rs/commit/5f56b1a0fd9ecafa96fa2b74840c7e609eeefd60))
+- standardize module-qualified imports ([c5aab7a](https://github.com/ws-io/ws.io-rs/commit/c5aab7a838a492f198243d2a66ec068d504c9d5f))
+
+### 📖 Documentation
+
+- hide wsio-core internal modules from public API docs ([a34c832](https://github.com/ws-io/ws.io-rs/commit/a34c8325946f11cc64e845fcaac81f69f46c0aab))
+- document packet type wire compatibility and client handle lifetime ([046328b](https://github.com/ws-io/ws.io-rs/commit/046328b2921e44bcb2510cd6a84429524ddd8f2e))
+- trim redundant rustdoc and tidy tests ([0766db2](https://github.com/ws-io/ws.io-rs/commit/0766db29ed0afa5270f82bfc2e46ace3bd517aad))
+- rewrite workspace and crate READMEs ([781c73a](https://github.com/ws-io/ws.io-rs/commit/781c73a6d70c047bad15549614fe49f033d94df6))
+
+### 📦 Build
+
+- *(deps)* upgrade kikiutils to v1 and switch to foldhash collections ([e49fd57](https://github.com/ws-io/ws.io-rs/commit/e49fd5778089881740f6d8c2b0679083267e5c5c))
+
+### 🚀 Enhancements
+
+- *(core)* [**breaking**] mark public enums and structs non-exhaustive ([2ab7886](https://github.com/ws-io/ws.io-rs/commit/2ab7886f6594cec51c2a27ae6ccf0800d035ddab))
+- *(client)* add jittered reconnect backoff ([b73df27](https://github.com/ws-io/ws.io-rs/commit/b73df27b81867f1885c160551bcf4e02bf77c7c0))
+- *(client)* [**breaking**] batch writes, bound pending events, and fix timeout races ([cb54eaf](https://github.com/ws-io/ws.io-rs/commit/cb54eaf343fbe44d90a370f5b92347e9208cecfe))
+
+### 🩹 Fixes
+
+- *(server)* drop close handlers registered during or after cleanup ([967b203](https://github.com/ws-io/ws.io-rs/commit/967b203f6b329134e58775caff9b011ba713745a))
+- *(client)* redact URLs from Debug output and stop runtime Debug recursion ([9a39238](https://github.com/ws-io/ws.io-rs/commit/9a39238b4fdf191f105dc8f7e93d241ffbb11adc))
+- *(server)* drop running setup callbacks when the connection closes ([5faaf6f](https://github.com/ws-io/ws.io-rs/commit/5faaf6f28c15156252134361830f7e9ef363ea6b))
+- [**breaking**] scope client disconnects to each run and await namespace cleanup ([67acc68](https://github.com/ws-io/ws.io-rs/commit/67acc685c8e17cad8422386f2592e45cfe3df3ee))
+- preserve connection cleanup and retries after callback panics ([9a42f35](https://github.com/ws-io/ws.io-rs/commit/9a42f35a86ebdfbc52713bd4d57d4e5b77f53ec4))
+- reject empty event names before emitting ([65a94b9](https://github.com/ws-io/ws.io-rs/commit/65a94b9c2fefd3d2ba7a86cd4a5cd689210a90cd))
+- *(client)* drop a running init handler when the session closes ([46d510c](https://github.com/ws-io/ws.io-rs/commit/46d510cdce2560b1a7972aeca7469c15bf121972))
+- *(client)* keep reconnecting when the session close handler panics ([9bce09d](https://github.com/ws-io/ws.io-rs/commit/9bce09d8fc75db4c019efc4ee8913e22e07bb177))
+- [**breaking**] send the WebSocket Close frame without the outgoing queue ([91bd5c3](https://github.com/ws-io/ws.io-rs/commit/91bd5c3503eb877571a1e0221825dffd2a5d2a26))
+- *(client)* stop the ping task after the write channel closes ([c42c16a](https://github.com/ws-io/ws.io-rs/commit/c42c16a7c80d2307100b9ddba30a783dd3e918fd))
+
 ## 0.12.0 - 2026-11-06T14:16:16Z
 
 [compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-client-v0.11.0...wsio-client-v0.12.0)
