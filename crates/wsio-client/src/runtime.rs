@@ -860,6 +860,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+
         drop(server);
 
         let mut replacement = accept(&listener).await;
@@ -870,6 +871,7 @@ mod tests {
             recv_packet(&mut replacement, &client).await.key.as_deref(),
             Some("after_close")
         );
+
         drop(replacement);
         drop(listener);
         timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();

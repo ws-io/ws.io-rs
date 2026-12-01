@@ -191,8 +191,8 @@ impl WsIoClientBuilder {
         self
     }
 
-    /// Runs in a session-managed task, so session cancellation drops unfinished work and errors
-    /// only produce logs with the `tracing` feature.
+    /// The session read task calls the handler to obtain its future. A session-managed task polls
+    /// the future until it completes or the session is cancelled. Errors are logged with `tracing` enabled.
     pub fn on_session_ready<H, Fut>(mut self, handler: H) -> Self
     where
         H: Fn(Arc<WsIoClientSession>) -> Fut + Send + Sync + 'static,
