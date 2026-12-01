@@ -1,6 +1,6 @@
 # Transport limits and tuning
 
-Outgoing packets, incoming WebSocket messages and frames, and decompressed LZ4/Zstd packets default to **4 MiB**. The event name and envelope count toward the packet limit. With the default transformer, MessagePack, CBOR and Postcard bound their serialization buffers and report the full encoded size of oversized events and init packets from a single payload serialization.
+Outgoing packets, incoming WebSocket messages and frames, and decompressed LZ4/Zstd packets default to **4 MiB**. The event name and envelope count toward the packet limit. With built-in transformers, MessagePack, CBOR and Postcard serialize each event or init payload once and count its full encoded packet size even after reaching the buffer limit. LZ4 and Zstd apply `max_decompressed_size` before compression and `max_outgoing_message_size` to the resulting frame.
 
 | Setting | Linux loopback results (system allocator) |
 | --- | --- |
@@ -9,7 +9,7 @@ Outgoing packets, incoming WebSocket messages and frames, and decompressed LZ4/Z
 
 ## Choosing a packet transformer
 
-Select the same transformer on both peers. The LZ4 and Zstd configurations below use a 256 B compression threshold and a 64 KiB blocking threshold. The compression threshold applies to the encoded packet, including its envelope.
+The LZ4 and Zstd measurements in the table use a 256 B compression threshold on the encoded packet (including its envelope) and a 64 KiB blocking threshold. Both peers must select the same transformer, but Zstd peers can choose their compression levels independently.
 
 | Traffic | Configuration | Measured trade-off |
 | --- | --- | --- |

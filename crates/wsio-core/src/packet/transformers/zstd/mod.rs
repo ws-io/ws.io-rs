@@ -5,7 +5,7 @@ super::compression::compression_config! {
         /// See [`WsIoPacketTransformer`](super::WsIoPacketTransformer) for how work size is measured.
         blocking_threshold: usize = 64 * 1024,
 
-        /// An explicit `0` selects the zstd library default (level 3). zstd clamps out-of-range levels.
+        /// `0` selects [zstd's default level](::zstd::DEFAULT_COMPRESSION_LEVEL). zstd clamps out-of-range levels.
         compression_level: i32 = 1,
 
         compression_threshold: usize = 256,

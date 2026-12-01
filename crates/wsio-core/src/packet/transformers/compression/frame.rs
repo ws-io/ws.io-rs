@@ -59,7 +59,7 @@ impl WsIoPacketCompressionFrameHeader {
     }
 
     #[inline]
-    pub(in super::super) fn allocate(self, payload_capacity: usize) -> Vec<u8> {
+    pub(in super::super) fn to_vec_with_payload_capacity(self, payload_capacity: usize) -> Vec<u8> {
         let mut output = Vec::with_capacity(COMPRESSION_FRAME_HEADER_SIZE + payload_capacity);
         output.extend_from_slice(&self.to_bytes());
         output
@@ -91,7 +91,7 @@ impl WsIoPacketCompressionFrameHeader {
 
     #[inline]
     pub(super) fn encode_payload(self, payload: &[u8]) -> Bytes {
-        let mut output = self.allocate(payload.len());
+        let mut output = self.to_vec_with_payload_capacity(payload.len());
         output.extend_from_slice(payload);
         output.into()
     }
@@ -136,7 +136,7 @@ mod tests {
         let limit = u32::MAX as usize;
         let algorithm = WsIoPacketCompressionAlgorithm::Zstd;
         let header = WsIoPacketCompressionFrameHeader::new(algorithm, limit).unwrap();
-        assert_eq!(header.allocate(0), [0x22, 0xff, 0xff, 0xff, 0xff]);
+        assert_eq!(header.to_bytes(), [0x22, 0xff, 0xff, 0xff, 0xff]);
 
         let size = limit + 1;
         assert!(matches!(

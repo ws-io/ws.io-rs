@@ -150,14 +150,14 @@ impl WsIoPacketCompressionTransformer {
     }
 
     fn new(
-        backend: impl FnOnce(usize) -> WsIoPacketCompressionBackend,
+        make_backend: impl FnOnce(usize) -> WsIoPacketCompressionBackend,
         blocking_threshold: usize,
         compression_threshold: usize,
         max_decompressed_size: usize,
     ) -> Self {
         let parallelism = thread::available_parallelism().map_or(1, usize::from);
         Self(Arc::new(WsIoPacketCompressionState {
-            backend: backend(parallelism),
+            backend: make_backend(parallelism),
             blocking_semaphore: Arc::new(Semaphore::new(parallelism)),
             blocking_threshold,
             compression_threshold,
