@@ -10,7 +10,6 @@ use http::{
     Version,
     header::CONNECTION,
 };
-use hyper::upgrade::OnUpgrade;
 use tokio_tungstenite::tungstenite::handshake::server::create_response_with_body;
 
 use crate::runtime::WsIoServerRuntime;
@@ -105,21 +104,13 @@ pub(super) fn dispatch_request<ReqBody, ResBody: Default>(
         return respond(StatusCode::NOT_FOUND);
     };
 
-    let Some(on_upgrade) = request.extensions_mut().remove::<OnUpgrade>() else {
-        #[cfg(feature = "tracing")]
-        tracing::debug!(
-            namespace = namespace.path(),
-            "rejecting WebSocket request without upgrade extension"
-        );
+    if !runtime.is_running() {
+        return respond(StatusCode::SERVICE_UNAVAILABLE);
+    }
 
-        return respond(StatusCode::INTERNAL_SERVER_ERROR);
-    };
-
-    namespace.handle_on_upgrade_request(
-        mem::take(request.headers_mut()),
-        on_upgrade,
-        mem::take(request.uri_mut()),
-    );
+    if let Err(status) = namespace.try_spawn_upgrade(request) {
+        return respond(status);
+    }
 
     #[cfg(feature = "tracing")]
     tracing::debug!(namespace = namespace.path(), "accepted WebSocket upgrade request");
@@ -151,6 +142,7 @@ mod tests {
         body::Incoming,
         server::conn::http1,
         service::service_fn,
+        upgrade::OnUpgrade,
     };
     use hyper_util::rt::TokioIo;
     use tokio::{

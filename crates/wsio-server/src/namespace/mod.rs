@@ -1,5 +1,6 @@
 use std::{
     fmt,
+    mem,
     sync::{
         Arc,
         LazyLock,
@@ -21,6 +22,8 @@ use futures_util::{
 };
 use http::{
     HeaderMap,
+    Request,
+    StatusCode,
     Uri,
 };
 use hyper::upgrade::{
@@ -353,12 +356,26 @@ impl WsIoServerNamespace {
     }
 
     #[inline]
-    pub(crate) fn handle_on_upgrade_request(
-        self: &Arc<Self>,
-        headers: HeaderMap,
-        on_upgrade: OnUpgrade,
-        request_uri: Uri,
-    ) {
+    pub(crate) fn try_spawn_upgrade<B>(self: &Arc<Self>, request: &mut Request<B>) -> anyhow::Result<(), StatusCode> {
+        // A closed tracker still issues tokens. Reserve before checking so shutdown waits for accepted upgrades.
+        let token = self.connection_task_tracker.token();
+        if !self.is_running() {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+
+        let Some(on_upgrade) = request.extensions_mut().remove::<OnUpgrade>() else {
+            #[cfg(feature = "tracing")]
+            tracing::debug!(
+                namespace = self.path(),
+                "rejecting WebSocket request without upgrade extension"
+            );
+
+            return Err(StatusCode::INTERNAL_SERVER_ERROR);
+        };
+
+        let headers = mem::take(request.headers_mut());
+        let request_uri = mem::take(request.uri_mut());
+
         #[cfg(feature = "tracing")]
         tracing::trace!(
             namespace = self.config.path,
@@ -366,12 +383,9 @@ impl WsIoServerNamespace {
             "spawning WebSocket upgrade task"
         );
 
-        if !self.is_running() {
-            return;
-        }
-
         let namespace = Arc::clone(self);
-        let task = self.connection_task_tracker.track_future(async move {
+        tokio::task::spawn(async move {
+            let _token = token;
             let upgrade_result = select! {
                 biased;
                 () = namespace.cancel_token.cancelled() => return,
@@ -406,11 +420,7 @@ impl WsIoServerNamespace {
             }
         });
 
-        // A closed tracker still accepts futures. Register before the final check so shutdown
-        // either waits for this upgrade or prevents it from starting.
-        if self.is_running() {
-            tokio::task::spawn(task);
-        }
+        Ok(())
     }
 
     #[inline]

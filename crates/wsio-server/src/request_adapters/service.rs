@@ -261,6 +261,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn upgrades_to_a_stopped_server_or_namespace_return_service_unavailable() {
+        for stop_server in [true, false] {
+            let server = WsIoServer::builder().build().unwrap();
+            let namespace = server.new_namespace_builder("/test").register().unwrap();
+            let service = server.service();
+            if stop_server {
+                server.shutdown().await;
+            } else {
+                namespace.shutdown().await;
+            }
+
+            let (server_io, client_io) = tokio::io::duplex(4096);
+            let http_task = tokio::task::spawn(async move {
+                http1::Builder::new()
+                    .serve_connection(TokioIo::new(server_io), service)
+                    .with_upgrades()
+                    .await
+                    .unwrap();
+            });
+
+            let result = timeout(
+                TEST_TIMEOUT,
+                client_async("ws://localhost/ws.io?namespace=/test", client_io),
+            )
+            .await
+            .unwrap();
+
+            assert!(matches!(
+                result,
+                Err(tokio_tungstenite::tungstenite::Error::Http(response))
+                    if response.status() == StatusCode::SERVICE_UNAVAILABLE
+            ));
+
+            timeout(TEST_TIMEOUT, http_task).await.unwrap().unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn standalone_hyper_service_supports_fallback_and_websocket_upgrade() {
         let server = WsIoServer::builder()
             .request_path("/socket")
