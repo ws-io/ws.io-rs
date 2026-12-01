@@ -56,10 +56,12 @@ fn decoded_packet(r#type: WsIoPacketType, key: Option<String>, data: Option<Byte
     Ok(WsIoPacket { data, key, r#type })
 }
 
-/// The buffer's slack covers the array, packet type, option and length headers for payloads under 4 GiB.
 #[inline]
 fn encoded_packet_capacity(packet: &WsIoPacket) -> usize {
-    packet.key.as_ref().map_or(0, String::len) + packet.data.as_ref().map_or(0, Bytes::len) + 16
+    // Covers array, type, option, and length headers for payloads under 4 GiB.
+    const HEADER_RESERVE: usize = 16;
+
+    packet.key.as_ref().map_or(0, String::len) + packet.data.as_ref().map_or(0, Bytes::len) + HEADER_RESERVE
 }
 
 #[cfg(feature = "packet-codec-postcard")]
@@ -78,6 +80,7 @@ pub enum WsIoPacketCodec {
     Cbor,
     #[debug("WsIoPacketCodec::Custom(<codec>)")]
     Custom(Arc<dyn WsIoPacketCustomCodec>),
+    /// Payload structs use rmp-serde's named representation.
     #[debug("WsIoPacketCodec::Msgpack")]
     Msgpack,
     #[cfg(feature = "packet-codec-postcard")]
@@ -134,14 +137,14 @@ impl WsIoPacketCodec {
             },
             #[cfg(feature = "packet-codec-postcard")]
             Self::Postcard => {
-                // Both Postcard byte slices and strings carry a varint byte length.
+                // Postcard encodes strings and byte slices with the same length prefix.
                 let (body, trailing) = postcard::take_from_bytes::<&[u8]>(input).ok()?;
                 return trailing.is_empty().then_some(body);
             },
             Self::Custom(_) => return None,
         };
 
-        // Delegate other accepted representations and trailing bytes to the codec's regular deserializer.
+        // Leave trailing bytes to the codec's regular deserializer.
         (len == body.len()).then_some(body)
     }
 

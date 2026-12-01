@@ -120,7 +120,6 @@ impl WsIoClientBuilder {
         })
     }
 
-    /// Validates the limits with [`validate_transport_config`].
     pub fn build(self) -> WsIoResult<WsIoClient> {
         validate_transport_config(
             &self.config.websocket_config,
@@ -143,12 +142,11 @@ impl WsIoClientBuilder {
         /// Expiry closes a connected WebSocket session still waiting for the server init packet.
         init_packet_timeout(duration: Duration);
 
-        /// The 4 MiB default limit applies to encoded, transformed payloads before queueing. Each packet
-        /// occupies one WebSocket frame, so the peer must accept frames of this size. Sending large
-        /// packets can grow the connection's retained WebSocket write buffer.
+        /// Each transformed packet occupies one WebSocket frame. The peer must accept frames up to
+        /// this size, and large sends can grow the retained WebSocket write buffer.
         max_outgoing_message_size(max_outgoing_message_size: usize);
 
-        /// Each session has its own budget, from 1 through `u32::MAX`; an event larger than the budget
+        /// Each session has its own budget, from 1 through `u32::MAX`. An event larger than the budget
         /// waits for earlier events and blocks later ones.
         max_pending_event_bytes(max_pending_event_bytes: usize);
 
@@ -164,15 +162,11 @@ impl WsIoClientBuilder {
         /// connection idle timeout.
         ping_interval(duration: Duration);
 
-        /// Sets the maximum duration for waiting for the server ready packet.
-        ///
-        /// This starts after the client handles the server init packet, before its
-        /// init response is queued for sending.
+        /// Starts after the client handles the server init packet, before queueing the response.
         ready_packet_timeout(duration: Duration);
 
         reconnect_delay(delay: Duration);
 
-        /// Incoming WebSocket frames and messages each default to a 4 MiB limit.
         websocket_config(websocket_config: WebSocketConfig);
     }
 
@@ -183,10 +177,11 @@ impl WsIoClientBuilder {
         self
     }
 
-    /// Cleanup awaits this handler within [`Self::on_session_close_handler_timeout`], then continues
-    /// after errors or unwinding panics. Awaiting [`WsIoClient::disconnect`] here waits for this
-    /// cleanup and stalls until the handler times out. Use `tokio::spawn` for that call because
-    /// session-managed tasks have already been cancelled.
+    /// Cleanup awaits this handler within [`Self::on_session_close_handler_timeout`] and continues
+    /// after errors or unwinding panics.
+    ///
+    /// Use `tokio::spawn` to call [`WsIoClient::disconnect`] from this handler. Awaiting it directly
+    /// stalls cleanup until the handler times out, and session-managed tasks are already cancelled.
     pub fn on_session_close<H, Fut>(mut self, handler: H) -> Self
     where
         H: Fn(Arc<WsIoClientSession>) -> Fut + Send + Sync + 'static,
@@ -228,9 +223,7 @@ impl WsIoClientBuilder {
         self
     }
 
-    /// Sets the WebSocket HTTP request path; the namespace still comes from the original URL.
-    /// Segments may contain only ASCII letters, digits, `-`, `_`, and `.`, excluding `.` and `..`;
-    /// empty segments are dropped.
+    /// The builder extracts the namespace from the URL before replacing the upgrade path.
     pub fn request_path(mut self, request_path: impl AsRef<str>) -> WsIoResult<Self> {
         self.connect_url.set_path(&resolve_path(request_path.as_ref())?);
 

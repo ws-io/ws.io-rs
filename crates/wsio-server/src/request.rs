@@ -52,7 +52,6 @@ pub(super) fn dispatch_request<ReqBody, ResBody: Default>(
         return respond(StatusCode::BAD_REQUEST);
     }
 
-    // Tungstenite reads only the first Connection value, but the token may be in another field.
     if !has_connection_upgrade_token(request.headers()) {
         #[cfg(feature = "tracing")]
         tracing::trace!(
@@ -63,7 +62,7 @@ pub(super) fn dispatch_request<ReqBody, ResBody: Default>(
         return respond(StatusCode::BAD_REQUEST);
     }
 
-    // Tungstenite sees only the replaced first value; restore it for callbacks that inspect the headers.
+    // Tungstenite checks only the first Connection value. Preserve the original headers for callbacks.
     let original_connection = mem::replace(
         request
             .headers_mut()

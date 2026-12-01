@@ -3,12 +3,7 @@ use crate::error::{
     WsIoResult,
 };
 
-/// Normalizes namespace names and HTTP request paths using the same rules. Percent-encoded paths
-/// are rejected.
-///
-/// # Errors
-///
-/// Returns [`WsIoError::InvalidConfig`] for a rejected path.
+/// Namespace names and HTTP request paths share this normalization. Percent escapes are rejected.
 pub fn resolve_path(path: &str) -> WsIoResult<String> {
     let mut resolved = String::new();
     for segment in path.split('/').filter(|segment| !segment.is_empty()) {

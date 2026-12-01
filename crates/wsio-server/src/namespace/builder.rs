@@ -34,7 +34,8 @@ use crate::{
 /// Inherits the server's transport settings when created.
 ///
 /// Setting a callback replaces the previous one of that kind. Callbacks may run concurrently
-/// across connections. Cancellation drops pending futures and leaves completed side effects in place.
+/// across connections. A callback error, unwind, or timeout during setup closes the connection.
+/// Cancellation drops pending futures and leaves completed side effects in place.
 #[derive(Debug)]
 #[must_use]
 pub struct WsIoServerNamespaceBuilder {
@@ -60,7 +61,7 @@ impl WsIoServerNamespaceBuilder {
 
     builder_settings_setters!();
 
-    /// Runs before Ready is queued. An error or timeout aborts setup.
+    /// Runs before Ready is queued.
     pub fn on_connect<H, Fut>(mut self, handler: H) -> Self
     where
         H: Fn(Arc<WsIoServerConnection>) -> Fut + Send + Sync + 'static,
@@ -82,8 +83,8 @@ impl WsIoServerNamespaceBuilder {
         self
     }
 
-    /// Normalizes the path: segments may contain only ASCII letters, digits, `-`, `_`, and `.`,
-    /// excluding `.` and `..`; empty segments are dropped.
+    /// Drops empty path segments and accepts ASCII letters, digits, `-`, `_`, and `.` in other
+    /// segments, excluding `.` and `..` as complete segments.
     ///
     /// # Errors
     ///
@@ -99,7 +100,6 @@ impl WsIoServerNamespaceBuilder {
     }
 
     /// Runs after the init-response handler and before the on-connect handler.
-    /// An error or timeout aborts setup.
     pub fn with_middleware<H, Fut>(mut self, handler: H) -> Self
     where
         H: Fn(Arc<WsIoServerConnection>) -> Fut + Send + Sync + 'static,
@@ -110,7 +110,7 @@ impl WsIoServerNamespaceBuilder {
     }
 
     /// The peer may receive this payload before [`Self::with_middleware`] authorizes the connection.
-    /// A handler error, unwinding panic, encoding error, or timeout aborts setup.
+    /// An encoding failure aborts setup.
     pub fn with_init_request<H, Fut, D>(mut self, handler: H) -> Self
     where
         H: Fn(Arc<WsIoServerConnection>) -> Fut + Send + Sync + 'static,
@@ -138,7 +138,7 @@ impl WsIoServerNamespaceBuilder {
         self
     }
 
-    /// An error decoding the init response, a handler error, or a timeout aborts setup.
+    /// A decoding failure aborts setup.
     pub fn with_init_response<H, Fut, D>(mut self, handler: H) -> Self
     where
         H: Fn(Arc<WsIoServerConnection>, Option<D>) -> Fut + Send + Sync + 'static,

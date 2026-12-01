@@ -10,10 +10,8 @@ pub mod transformers;
 
 use crate::error::WsIoResult;
 
-/// Every ws.io client, including the TypeScript one, shares these discriminants.
-///
-/// The handshake carries no protocol version. An unknown discriminant fails packet decoding and
-/// closes the connection, so a new packet type requires upgrading both peers before use.
+/// All ws.io implementations share these wire discriminants. The handshake carries no protocol
+/// version, so upgrade both peers before sending a new packet type.
 #[repr(u8)]
 #[derive(Debug, Clone, Serialize_repr, Deserialize_repr)]
 #[non_exhaustive]

@@ -9,8 +9,7 @@ use super::super::WsIoPacket;
 pub trait WsIoPacketCustomCodec: Send + Sync + 'static {
     fn decode(&self, bytes: &[u8]) -> anyhow::Result<WsIoPacket>;
 
-    /// Creates a type-erased deserializer for one packet payload; errors may be returned here or
-    /// deferred until the deserializer is used.
+    /// Payload errors may surface here or when the caller uses the deserializer.
     fn decode_data<'de>(&self, bytes: &'de [u8]) -> anyhow::Result<Box<dyn Deserializer<'de> + 'de>>;
 
     fn encode(&self, packet: &WsIoPacket) -> anyhow::Result<Bytes>;

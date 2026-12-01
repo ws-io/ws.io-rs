@@ -66,9 +66,6 @@ pub fn default_websocket_config() -> WebSocketConfig {
         .write_buffer_size(DEFAULT_BUFFER_SIZE)
 }
 
-/// # Errors
-///
-/// Returns [`WsIoError::MessageTooLarge`] if the transformed bytes exceed `max_outgoing_message_size`.
 pub async fn encode_packet_to_message(
     packet_codec: &WsIoPacketCodec,
     packet_transformer: &WsIoPacketTransformer,
@@ -152,13 +149,8 @@ pub fn prepare_init_packet<D: Serialize>(
     Ok(PreparedInitPacket(data.map(|data| WsIoPacket::new_init(Some(data)))))
 }
 
-/// Batching preserves backpressure because the next message is dequeued only after the current
-/// `feed` completes. With `tokio-tungstenite`, `poll_ready` flushes a previously blocked write
-/// before the next `feed`, which [`validate_transport_config`] accounts for.
-///
-/// Cancellation closes the channel to new sends and drains it before sending the Close frame.
-/// The writer also tries to close the sink after a failed write so Tungstenite can flush any
-/// pending reply to the peer's Close. Completing or dropping the future cancels `close`, even before its first poll.
+/// Cancellation drains queued messages before sending Close. Dropping the future cancels
+/// `close` even before the first poll.
 pub fn write_websocket_messages<W>(
     mut message_rx: tokio::sync::mpsc::Receiver<Message>,
     mut writer: W,
@@ -175,10 +167,10 @@ where
             tracing::debug!("WebSocket write task failed to send message");
         }
 
-        // Signal before closing the sink: on an unwritable socket `close` blocks, and only the
-        // owner's shutdown timeout can then end it.
+        // Wake the owner before closing the sink so its shutdown timeout can abort a blocked close.
         close.cancel();
         message_rx.close();
+        // Even after a failed write, Tungstenite may have a pending reply to the peer's Close.
         let _ = writer.close().await;
     }
 }
@@ -201,6 +193,7 @@ where
             },
         };
 
+        // Dequeue lazily: tokio-tungstenite flushes a blocked write in poll_ready on the next feed.
         let batch = iter::once(first)
             .chain(iter::from_fn(|| message_rx.try_recv().ok()))
             .take(WRITE_BATCH_SIZE);
@@ -229,11 +222,10 @@ pub async fn shutdown_websocket_stream_tasks(
     mut write_task: tokio::task::JoinHandle<()>,
     shutdown_timeout: Duration,
 ) {
-    // The writer may already have been joined when the reader times out.
-    let mut write_done = false;
+    let mut writer_joined = false;
     if timeout(shutdown_timeout, async {
         let _ = (&mut write_task).await;
-        write_done = true;
+        writer_joined = true;
         let _ = (&mut read_task).await;
     })
     .await
@@ -248,7 +240,7 @@ pub async fn shutdown_websocket_stream_tasks(
         "graceful WebSocket shutdown timed out; aborting tasks"
     );
 
-    if !write_done {
+    if !writer_joined {
         write_task.abort();
         let _ = write_task.await;
     }

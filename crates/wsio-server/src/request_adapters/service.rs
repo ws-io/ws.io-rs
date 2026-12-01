@@ -60,7 +60,6 @@ impl Body for EmptyBody {
     }
 }
 
-/// The standalone service's fallback for requests outside the ws.io path.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NotFoundService;
 

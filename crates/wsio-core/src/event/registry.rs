@@ -105,19 +105,13 @@ impl<C: Send + Sync + 'static> WsIoEventRegistry<C> {
     /// handlers run in separate tasks in unspecified order. Absent payloads reach only `()` handlers.
     /// Handler errors and panics are isolated and logged when `tracing` is enabled.
     ///
-    /// # Errors
-    ///
-    /// Returns [`WsIoError::Codec`](crate::error::WsIoError::Codec) if the data cannot be decoded
-    /// as the registered payload type.
-    ///
     /// # Panics
     ///
     /// Panics if multiple handlers are spawned outside a Tokio runtime.
     ///
     /// # Cancellation safety
     ///
-    /// Canceling `cancel_token` or dropping the dispatch future releases unfinished handlers.
-    /// Completed side effects survive either action.
+    /// Canceling `cancel_token` or dropping the dispatch future cancels unfinished handlers.
     #[inline]
     pub async fn dispatch_event_packet(
         &self,
@@ -192,16 +186,8 @@ impl<C: Send + Sync + 'static> WsIoEventRegistry<C> {
         Ok(())
     }
 
-    /// Dispatches one event at a time in queue order. Checks readiness again after dequeue and
-    /// stops when it is lost.
-    ///
-    /// # Errors
-    ///
-    /// Stops at the first payload decoding error from [`Self::dispatch_event_packet`] and returns it.
-    ///
-    /// # Panics
-    ///
-    /// Panics under the same conditions as [`Self::dispatch_event_packet`].
+    /// Calls [`Self::dispatch_event_packet`] in queue order, stopping at the first decode error
+    /// or loss of readiness. Each event holds its byte permit until dispatch finishes.
     pub async fn dispatch_queued_events(
         &self,
         ctx: &Arc<C>,
@@ -410,6 +396,7 @@ async fn run_handler<C>(
 #[cfg(test)]
 mod tests {
     use std::{
+        error::Error,
         panic::{
             AssertUnwindSafe,
             catch_unwind,

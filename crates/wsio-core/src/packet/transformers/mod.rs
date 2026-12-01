@@ -70,12 +70,16 @@ impl PacketEncodeLimit {
     }
 }
 
-/// Both peers must select the same transformation.
+/// The handshake does not negotiate packet transformers. Both peers must select the same one.
 ///
 /// Built-in compression and decompression run inline outside Tokio. Within Tokio, work at or above
 /// `blocking_threshold` runs on the blocking pool, with `available_parallelism` slots shared by
 /// clones. Submitted work continues if the caller drops the future. Encoding measures the input
 /// length, and decoding measures the larger of the payload and original lengths.
+///
+/// The LZ4 and zstd transformers reject original packet lengths above `max_decompressed_size` (4 MiB by
+/// default) or the frame's `u32` limit with [`WsIoError::MessageTooLarge`]. Other failures become
+/// [`WsIoError::Transformer`].
 #[derive(Clone, Debug, Default)]
 #[debug("{kind:?}")]
 pub struct WsIoPacketTransformer {
@@ -100,10 +104,6 @@ impl WsIoPacketTransformer {
         }
     }
 
-    /// # Errors
-    ///
-    /// Built-in original lengths above `max_decompressed_size` are [`WsIoError::MessageTooLarge`];
-    /// every other failure is [`WsIoError::Transformer`].
     pub async fn decode(&self, bytes: Bytes) -> WsIoResult<Bytes> {
         match &self.kind {
             WsIoPacketTransformerKind::Noop => Ok(bytes),
@@ -117,10 +117,6 @@ impl WsIoPacketTransformer {
         }
     }
 
-    /// # Errors
-    ///
-    /// Built-in input above `max_decompressed_size` or `u32::MAX` bytes is
-    /// [`WsIoError::MessageTooLarge`]; every other failure is [`WsIoError::Transformer`].
     pub async fn encode(&self, bytes: Bytes) -> WsIoResult<Bytes> {
         match &self.kind {
             WsIoPacketTransformerKind::Noop => Ok(bytes),

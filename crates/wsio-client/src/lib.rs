@@ -100,8 +100,7 @@ impl WsIoClient {
         self.0.event_registry.on(event.as_ref(), handler)
     }
 
-    /// Cancelling the run drops unfinished tasks. Tasks spawned before the first [`Self::connect`]
-    /// use a token that [`Self::disconnect`] never cancels.
+    /// Captures the current run token at spawn time. See [`Self::cancel_token`] for its lifetime.
     #[inline]
     pub fn spawn_task<F: Future<Output = anyhow::Result<()>> + Send + 'static>(&self, future: F) {
         self.0.spawn_task(future);

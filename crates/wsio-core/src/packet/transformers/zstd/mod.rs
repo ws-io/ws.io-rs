@@ -10,7 +10,6 @@ super::compression::compression_config! {
 
         compression_threshold: usize = 256,
 
-        /// Defaults to 4 MiB and also limits encoding input, which the frame caps at `u32::MAX` bytes.
         max_decompressed_size: usize = crate::transport::DEFAULT_MAX_PAYLOAD_SIZE,
     }
 }

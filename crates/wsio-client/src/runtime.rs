@@ -227,7 +227,7 @@ impl WsIoClientRuntime {
 
         run.cancel_token.cancel();
 
-        // Drop the old receiver and its pending messages before another connect.
+        // Keep the lifecycle lock until the old event queue closes for pending emitters.
         tasks.send_event_message.abort();
         let _ = tasks.send_event_message.await;
         let _ = tasks.connection_loop.await;

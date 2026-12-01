@@ -48,8 +48,8 @@ impl WsIoServerBuilder {
         Ok(WsIoServer(WsIoServerRuntime::new(self.config)))
     }
 
-    /// Segments may contain only ASCII letters, digits, `-`, `_`, and `.`, excluding `.` and `..`;
-    /// empty segments are dropped. Adapters match incoming URI paths exactly.
+    /// Uses the [namespace path rules](crate::namespace::builder::WsIoServerNamespaceBuilder::register).
+    /// Adapters match the normalized path exactly.
     pub fn request_path(mut self, request_path: impl AsRef<str>) -> WsIoResult<Self> {
         self.config.request_path = resolve_path(request_path.as_ref())?;
         Ok(self)

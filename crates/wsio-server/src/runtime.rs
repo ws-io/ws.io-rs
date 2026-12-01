@@ -53,8 +53,7 @@ pub(crate) struct WsIoServerRuntime {
     pub(crate) config: WsIoServerConfig,
     connection_count: AtomicUsize,
     namespaces: parking_lot::RwLock<HashMap<String, Arc<WsIoServerNamespace>>>,
-    /// Shutdowns of namespaces already removed from `namespaces`, which server shutdown must still await.
-    removed_namespace_tracker: TaskTracker,
+    removed_namespace_shutdowns: TaskTracker,
     shutdown_completion: Arc<WsIoLifecycleCompletionSlot>,
     running: AtomicBool,
 }
@@ -65,7 +64,7 @@ impl WsIoServerRuntime {
             config,
             connection_count: AtomicUsize::new(0),
             namespaces: parking_lot::RwLock::new(HashMap::default()),
-            removed_namespace_tracker: TaskTracker::new(),
+            removed_namespace_shutdowns: TaskTracker::new(),
             shutdown_completion: Arc::new(WsIoLifecycleCompletionSlot::default()),
             running: AtomicBool::new(true),
         })
@@ -86,8 +85,8 @@ impl WsIoServerRuntime {
         #[cfg(feature = "tracing")]
         tracing::info!(namespace_count = self.namespace_count(), "shutting down server runtime");
         join_all(self.clone_namespaces().iter().map(WsIoServerNamespace::shutdown)).await;
-        self.removed_namespace_tracker.close();
-        self.removed_namespace_tracker.wait().await;
+        self.removed_namespace_shutdowns.close();
+        self.removed_namespace_shutdowns.wait().await;
 
         #[cfg(feature = "tracing")]
         tracing::info!("server runtime stopped");
@@ -203,7 +202,7 @@ impl WsIoServerRuntime {
             let mut namespaces = self.namespaces.write();
             let namespace = namespaces.remove(path)?;
             Some(
-                self.removed_namespace_tracker
+                self.removed_namespace_shutdowns
                     .track_future(async move { namespace.shutdown().await }),
             )
         });

@@ -277,7 +277,6 @@ impl WsIoServerConnection {
             }
         }
 
-        // Queue Ready before allowing event sends or publishing the connection.
         self.ensure_state(ConnectionState::Initiating, "activate connection")?;
         self.send_packet(&WsIoPacket::new_ready()).await?;
         self.state
@@ -484,7 +483,7 @@ impl WsIoServerConnection {
                         "timed out waiting for client init response packet"
                     );
 
-                    connection.close_transport(ConnectionState::AwaitingInit);
+                    connection.signal_closing(ConnectionState::AwaitingInit);
                 }
             }));
         }
@@ -550,16 +549,14 @@ impl WsIoServerConnection {
             | ConnectionState::Initiating
             | ConnectionState::Ready => Some(ConnectionState::Closing),
         }) {
-            self.close_transport(previous);
+            self.signal_closing(previous);
         }
     }
 
-    /// Runs the side effects of entering Closing; the caller must have performed that transition.
-    fn close_transport(&self, _previous: ConnectionState) {
+    fn signal_closing(&self, _previous: ConnectionState) {
         #[cfg(feature = "tracing")]
         tracing::debug!(connection_id = self.id, state = ?_previous, "closing server connection");
 
-        // Revokes event dispatch and managed tasks; the write task then flushes the queue and sends Close.
         self.cancel_token.cancel();
     }
 
@@ -598,9 +595,7 @@ impl WsIoServerConnection {
     ///
     /// # Errors
     ///
-    /// Requires a ready connection and an open send queue, and propagates
-    /// [packet creation](crate::core::packet::WsIoPacket::from_event_data) and
-    /// codec, transformer, and `max_outgoing_message_size` errors.
+    /// Rejects an empty event name or an oversized payload. Requires a ready connection and an open send queue.
     pub async fn emit<D: Serialize>(&self, event: impl AsRef<str>, data: Option<&D>) -> WsIoResult<()> {
         let message = self.namespace.encode_event_message(event.as_ref(), data).await?;
         self.emit_event_message(message).await
@@ -721,7 +716,6 @@ impl WsIoServerConnection {
         &self.request_uri
     }
 
-    /// Holding a connection does not keep the server runtime alive.
     pub fn server(&self) -> Option<WsIoServer> {
         self.namespace.server()
     }
@@ -737,8 +731,7 @@ impl WsIoServerConnection {
 
 static NEXT_CONNECTION_ID: AtomicU64 = AtomicU64::new(0);
 
-/// Runs `future` until `deadline`, or without a limit when the deadline overflowed (for example a
-/// `Duration::MAX` timeout); returns `None` if the deadline passed first.
+/// Callers pass no deadline when `checked_add` overflows, for example with `Duration::MAX`.
 pub(crate) async fn until_deadline<F: Future>(deadline: Option<tokio::time::Instant>, future: F) -> Option<F::Output> {
     match deadline {
         Some(deadline) => timeout_at(deadline, future).await.ok(),
