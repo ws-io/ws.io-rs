@@ -4,7 +4,16 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, Default)]
 pub struct WsIoLifecycleCompletionSlot {
-    token: tokio::sync::Mutex<Option<CancellationToken>>,
+    token: parking_lot::Mutex<Option<CancellationToken>>,
+}
+
+struct LifecycleOperationGuard(Arc<WsIoLifecycleCompletionSlot>);
+
+impl Drop for LifecycleOperationGuard {
+    fn drop(&mut self) {
+        let token = self.0.token.lock().take();
+        token.expect("every lifecycle operation installs a token").cancel();
+    }
 }
 
 impl WsIoLifecycleCompletionSlot {
@@ -15,26 +24,23 @@ impl WsIoLifecycleCompletionSlot {
         F: FnOnce() -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
-        let completion_token = {
-            let mut token_slot = self.token.lock().await;
-
-            if let Some(token) = token_slot.as_ref() {
-                token.clone()
-            } else {
-                let token = CancellationToken::new();
-                *token_slot = Some(token.clone());
-
-                let slot = Arc::clone(self);
-                let completion_token = token.clone();
-                drop(tokio::task::spawn(async move {
-                    operation().await;
-                    slot.token.lock().await.take();
-                    completion_token.cancel();
-                }));
-
-                token
-            }
+        let (completion_token, start) = {
+            let mut slot = self.token.lock();
+            let start = slot.is_none();
+            (slot.get_or_insert_with(CancellationToken::new).clone(), start)
         };
+
+        if start {
+            // Spawning on a shutting-down runtime can drop the task before it is polled.
+            let completion_guard = LifecycleOperationGuard(Arc::clone(self));
+            tokio::task::spawn(async move {
+                let _completion_guard = completion_guard;
+                operation().await;
+            });
+        } else {
+            // A capture may own a resource that the running operation is waiting for.
+            drop(operation);
+        }
 
         completion_token.cancelled().await;
     }
@@ -47,7 +53,10 @@ mod tests {
         Ordering,
     };
 
-    use futures_util::poll;
+    use futures_util::{
+        FutureExt,
+        poll,
+    };
     use tokio::time::timeout;
 
     use super::*;
@@ -73,8 +82,18 @@ mod tests {
         });
 
         timeout(TEST_TIMEOUT, entered_rx).await.unwrap().unwrap();
-        let mut second = Box::pin(slot.wait_or_spawn(async || panic!("overlapping operation executed")));
+        let (unused_tx, mut unused_rx) = tokio::sync::oneshot::channel::<()>();
+        let mut second = Box::pin(slot.wait_or_spawn(async move || {
+            drop(unused_tx);
+            panic!("overlapping operation executed");
+        }));
+
         assert!(poll!(&mut second).is_pending());
+        assert_eq!(
+            unused_rx.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        );
+
         first.abort();
         assert!(first.await.unwrap_err().is_cancelled());
         assert!(poll!(&mut second).is_pending());
@@ -92,5 +111,46 @@ mod tests {
         .unwrap();
 
         assert_eq!(count.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn panicked_operation_releases_waiters_and_allows_another_operation() {
+        let slot = Arc::new(WsIoLifecycleCompletionSlot::default());
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let mut first = Box::pin(slot.wait_or_spawn(async move || {
+            release_rx.await.unwrap();
+            panic!("detached operation failed");
+        }));
+
+        assert!(poll!(&mut first).is_pending());
+        let mut second = Box::pin(slot.wait_or_spawn(std::future::pending));
+        assert!(poll!(&mut second).is_pending());
+        release_tx.send(()).unwrap();
+        timeout(TEST_TIMEOUT, first).await.unwrap();
+        timeout(TEST_TIMEOUT, second).await.unwrap();
+
+        let (completed_tx, mut completed_rx) = tokio::sync::oneshot::channel();
+        timeout(
+            TEST_TIMEOUT,
+            slot.wait_or_spawn(async move || completed_tx.send(()).unwrap()),
+        )
+        .await
+        .unwrap();
+
+        completed_rx.try_recv().unwrap();
+    }
+
+    #[test]
+    fn dropping_the_runtime_releases_waiters_even_before_the_task_starts() {
+        let slot = Arc::new(WsIoLifecycleCompletionSlot::default());
+        let mut waiter = Box::pin(slot.wait_or_spawn(std::future::pending));
+        {
+            let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+            // Entering lets us spawn the task without ever polling it.
+            let _entered = runtime.enter();
+            assert!(waiter.as_mut().now_or_never().is_none());
+        }
+
+        assert!(waiter.now_or_never().is_some());
     }
 }
