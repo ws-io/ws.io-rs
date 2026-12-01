@@ -74,9 +74,8 @@ struct RegistryState<C> {
     closed: bool,
     entries: HashMap<Box<str>, EventEntry<C>>,
     next_handler_id: u32,
-    // Before the first wrap, insertion order is also ID order for every event.
     #[debug(skip)]
-    ids_wrapped: bool,
+    handler_ids_wrapped: bool,
 }
 
 /// Removed handlers are dropped after the lock is released, so a captured value whose `Drop`
@@ -100,7 +99,7 @@ impl<C: Send + Sync + 'static> WsIoEventRegistry<C> {
                 closed: false,
                 entries: HashMap::default(),
                 next_handler_id: 0,
-                ids_wrapped: false,
+                handler_ids_wrapped: false,
             }),
         }
     }
@@ -248,17 +247,21 @@ impl<C: Send + Sync + 'static> WsIoEventRegistry<C> {
         drop(removed);
     }
 
+    /// If an ID is reused after wrapping, removes the oldest matching registration for this event.
     #[inline]
     pub fn off_by_handler_id(&self, event: impl AsRef<str>, handler_id: u32) {
+        const MIN_HANDLERS_FOR_BINARY_SEARCH: usize = 32;
+
         let event = event.as_ref();
         let mut state = self.state.write();
-        let ids_wrapped = state.ids_wrapped;
+        let handler_ids_wrapped = state.handler_ids_wrapped;
         let Some(event_entry) = state.entries.get_mut(event) else {
             return;
         };
 
         let handlers = &event_entry.handlers;
-        let index = if handlers.len() >= 32 && !ids_wrapped {
+        // Until IDs wrap, each event's handlers stay in ascending ID order.
+        let index = if handlers.len() >= MIN_HANDLERS_FOR_BINARY_SEARCH && !handler_ids_wrapped {
             handlers.binary_search_by_key(&handler_id, |(id, _)| *id).ok()
         } else {
             handlers.iter().position(|(id, _)| *id == handler_id)
@@ -343,7 +346,7 @@ impl<C: Send + Sync + 'static> WsIoEventRegistry<C> {
         let mut state = self.state.write();
         let handler_id = state.next_handler_id;
         state.next_handler_id = handler_id.wrapping_add(1);
-        state.ids_wrapped |= state.next_handler_id == 0;
+        state.handler_ids_wrapped |= state.next_handler_id == 0;
         if state.closed {
             drop(state);
             drop(handler);
@@ -584,7 +587,7 @@ mod tests {
     }
 
     #[test]
-    fn removing_a_reused_handler_id_drops_the_oldest_registration() {
+    fn handler_id_removal_skips_gaps_and_drops_the_oldest_duplicate() {
         let registry = WsIoEventRegistry::<()>::new();
         let register = || {
             let capture = Arc::new(());
@@ -599,11 +602,18 @@ mod tests {
 
         let (first, original) = register();
         // Advance past registrations on unrelated events without allocating billions of callbacks.
-        registry.state.write().next_handler_id = u32::MAX - 63;
-        for _ in 0..64 {
+        registry.state.write().next_handler_id = u32::MAX - 32;
+        let (high_id, before_wrap) = register();
+        for _ in high_id + 1..u32::MAX {
             register();
         }
 
+        registry.off_by_handler_id("e", high_id - 1);
+        assert!(before_wrap.upgrade().is_some());
+        registry.off_by_handler_id("e", high_id);
+        assert!(before_wrap.upgrade().is_none());
+
+        assert_eq!(register().0, u32::MAX);
         let (reused, newer) = register();
         let (next, last) = register();
         assert_eq!(first, reused);
