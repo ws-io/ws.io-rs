@@ -12,17 +12,6 @@ rust-version = "1.99"
 license = "MIT"
 repository = "https://github.com/ws-io/ws.io-rs"
 
-categories = [
-  "asynchronous",
-  "network-programming",
-  "web-programming::websocket",
-]
-
-keywords = [
-  "websocket",
-  "realtime",
-]
-
 # Optional cargo/tool metadata.
 # [package.metadata]
 

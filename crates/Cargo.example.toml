@@ -11,8 +11,8 @@ license.workspace = true
 readme = "./README.md"
 repository.workspace = true
 
-categories.workspace = true
-keywords.workspace = true
+categories = []
+keywords = []
 
 include = [
   "/LICENSE*",
