@@ -15,7 +15,10 @@ use std::{
     },
 };
 
-use bytes::Bytes;
+use bytes::{
+    Buf,
+    Bytes,
+};
 use foldhash::HashMap;
 use futures_util::future::{
     BoxFuture,
@@ -28,13 +31,15 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     error::WsIoResult,
-    packet::codecs::WsIoPacketCodec,
+    packet::codecs::{
+        PayloadKind,
+        WsIoPacketCodec,
+    },
     transport::PendingEvent,
     utils::call_catching_unwind,
 };
 
 type EventData = Arc<dyn Any + Send + Sync>;
-type DataDecoder = fn(&[u8], &WsIoPacketCodec) -> WsIoResult<EventData>;
 type Handler<C> = Arc<dyn Fn(Arc<C>, EventData) -> BoxFuture<'static, anyhow::Result<()>> + Send + Sync + 'static>;
 
 type HandlerResult = std::thread::Result<anyhow::Result<()>>;
@@ -44,17 +49,21 @@ static EMPTY_EVENT_DATA: LazyLock<EventData> = LazyLock::new(|| Arc::new(()));
 // The first handler fits inside the Arc allocation.
 type Handlers<C> = Arc<SmallVec<[(u32, Handler<C>); 1]>>;
 
+struct EventDataType {
+    id: TypeId,
+    decode: fn(Bytes, &WsIoPacketCodec) -> WsIoResult<EventData>,
+}
+
 struct EventEntry<C> {
-    data_decoder: DataDecoder,
-    data_type_id: TypeId,
+    data_type: &'static EventDataType,
     handlers: Handlers<C>,
 }
 
 impl<C> FmtDebug for EventEntry<C> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.debug_struct("EventEntry")
-            .field("data_decoder", &self.data_decoder)
-            .field("data_type_id", &self.data_type_id)
+            .field("data_decoder", &self.data_type.decode)
+            .field("data_type_id", &self.data_type.id)
             .field("handlers_len", &self.handlers.len())
             .finish()
     }
@@ -63,7 +72,7 @@ impl<C> FmtDebug for EventEntry<C> {
 #[derive(Debug)]
 struct RegistryState<C> {
     closed: bool,
-    entries: HashMap<String, EventEntry<C>>,
+    entries: HashMap<Box<str>, EventEntry<C>>,
     next_handler_id: u32,
 }
 
@@ -119,20 +128,20 @@ impl<C: Send + Sync + 'static> WsIoEventRegistry<C> {
         cancel_token: &CancellationToken,
     ) -> WsIoResult<()> {
         let event = event.as_ref();
-        let Some((data_decoder, data_type_id, handlers)) = self.state.read().entries.get(event).map(|event_entry| {
-            (
-                event_entry.data_decoder,
-                event_entry.data_type_id,
-                Arc::clone(&event_entry.handlers),
-            )
-        }) else {
+        let Some((data_type, handlers)) = self
+            .state
+            .read()
+            .entries
+            .get(event)
+            .map(|entry| (entry.data_type, Arc::clone(&entry.handlers)))
+        else {
             #[cfg(feature = "tracing")]
             tracing::trace!(event, "dropping event packet without registered handlers");
             return Ok(());
         };
 
         let data = match packet_data {
-            Some(bytes) => data_decoder(&bytes, packet_codec).inspect_err(|_err| {
+            Some(bytes) => (data_type.decode)(bytes, packet_codec).inspect_err(|_err| {
                 #[cfg(feature = "tracing")]
                 tracing::debug!(
                     event,
@@ -140,7 +149,7 @@ impl<C: Send + Sync + 'static> WsIoEventRegistry<C> {
                     "failed to decode event packet data"
                 );
             })?,
-            None if data_type_id == TypeId::of::<()>() => EMPTY_EVENT_DATA.clone(),
+            None if data_type.id == TypeId::of::<()>() => EMPTY_EVENT_DATA.clone(),
             None => {
                 #[cfg(feature = "tracing")]
                 tracing::trace!(event, "dropping event packet without data for handlers expecting data");
@@ -292,7 +301,34 @@ impl<C: Send + Sync + 'static> WsIoEventRegistry<C> {
     {
         let event = event.as_ref();
         assert!(!event.is_empty(), "Event key cannot be empty");
-        let data_type_id = TypeId::of::<D>();
+        let data_type = const {
+            &EventDataType {
+                id: TypeId::of::<D>(),
+                decode: |bytes, codec| {
+                    if TypeId::of::<D>() == TypeId::of::<Bytes>()
+                        && bytes.len() >= 8 * 1024
+                        && let Some(payload) = codec.borrowed_payload(&bytes, PayloadKind::Binary)
+                    {
+                        let prefix_len = bytes.len() - payload.len();
+                        // A frame slice can pin a much larger socket buffer. Vec recovers the
+                        // whole allocation when uniquely owned, or copies the visible frame.
+                        let mut compact = Bytes::from(Vec::from(bytes).into_boxed_slice());
+                        compact.advance(prefix_len);
+                        return Ok(Arc::new(compact));
+                    }
+
+                    if TypeId::of::<D>() == TypeId::of::<String>()
+                        && bytes.len() >= 256
+                        && let Some(payload) = codec.borrowed_payload(&bytes, PayloadKind::Text)
+                        && let Ok(text) = simdutf8::compat::from_utf8(payload)
+                    {
+                        return Ok(Arc::new(text.to_owned()));
+                    }
+
+                    Ok(Arc::new(codec.decode_data::<D>(&bytes)?))
+                },
+            }
+        };
 
         let handler: Handler<C> = Arc::new(move |connection, data| {
             Box::pin(handler(
@@ -317,17 +353,16 @@ impl<C: Send + Sync + 'static> WsIoEventRegistry<C> {
 
         if let Some(event_entry) = state.entries.get_mut(event) {
             assert_eq!(
-                event_entry.data_type_id, data_type_id,
+                event_entry.data_type.id, data_type.id,
                 "Event '{event}' already registered with a different data type — each event name must correspond to exactly one payload type."
             );
 
             Arc::make_mut(&mut event_entry.handlers).push((handler_id, handler));
         } else {
             state.entries.insert(
-                event.to_owned(),
+                Box::from(event),
                 EventEntry {
-                    data_decoder: decode_data_as_any_arc::<D>,
-                    data_type_id,
+                    data_type,
                     handlers: Arc::new(SmallVec::from_buf([(handler_id, handler)])),
                 },
             );
@@ -338,14 +373,6 @@ impl<C: Send + Sync + 'static> WsIoEventRegistry<C> {
         tracing::trace!(event, handler_id, "registered event handler");
         handler_id
     }
-}
-
-#[inline]
-fn decode_data_as_any_arc<D: DeserializeOwned + Send + Sync + 'static>(
-    bytes: &[u8],
-    packet_codec: &WsIoPacketCodec,
-) -> WsIoResult<EventData> {
-    Ok(Arc::new(packet_codec.decode_data::<D>(bytes)?))
 }
 
 #[inline]
@@ -417,6 +444,110 @@ mod tests {
         registry
             .dispatch_event_packet(ctx, "e", &WsIoPacketCodec::Msgpack, data, cancel)
             .await
+    }
+
+    const BUILTIN_CODECS: &[WsIoPacketCodec] = &[
+        WsIoPacketCodec::Msgpack,
+        #[cfg(feature = "packet-codec-cbor")]
+        WsIoPacketCodec::Cbor,
+        #[cfg(feature = "packet-codec-postcard")]
+        WsIoPacketCodec::Postcard,
+    ];
+
+    #[tokio::test]
+    async fn string_handlers_accept_utf8_and_preserve_decoder_errors() {
+        let text = "配送予定🍵 café".repeat(100);
+        let registry = WsIoEventRegistry::new();
+        registry.on("e", async |seen: Arc<parking_lot::Mutex<Vec<Arc<String>>>>, data| {
+            seen.lock().push(data);
+            Ok(())
+        });
+
+        let cancel = CancellationToken::new();
+        for codec in BUILTIN_CODECS {
+            let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+            let wire = codec.encode_data(&text).unwrap();
+            let mut trailing = wire.to_vec();
+            trailing.push(0xc0);
+            for bytes in [wire.clone(), trailing.into()] {
+                registry
+                    .dispatch_event_packet(Arc::clone(&seen), "e", codec, Some(bytes), &cancel)
+                    .await
+                    .unwrap();
+            }
+
+            assert_eq!(*seen.lock(), vec![Arc::new(text.clone()); 2]);
+            let mut invalid = wire.to_vec();
+            *invalid.last_mut().unwrap() = 0xff;
+            let expected_error = codec.decode_data::<String>(&invalid).unwrap_err();
+            let error = registry
+                .dispatch_event_packet(seen, "e", codec, Some(invalid.into()), &cancel)
+                .await
+                .unwrap_err();
+
+            assert_eq!(error.to_string(), expected_error.to_string());
+        }
+    }
+
+    #[tokio::test]
+    async fn byte_handlers_accept_binary_strings_and_sequences() {
+        let registry = WsIoEventRegistry::new();
+        registry.on(
+            "e",
+            async |values: Arc<parking_lot::Mutex<Vec<Bytes>>>, data: Arc<Bytes>| {
+                values.lock().push((*data).clone());
+                Ok(())
+            },
+        );
+
+        let values = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let cancel = CancellationToken::new();
+        for wire in [
+            Bytes::from_static(b"\xc4\x02xy"),
+            Bytes::from_static(b"\xa2xy"),
+            Bytes::from_static(b"\x92xy"),
+            Bytes::from_static(b"\xc4\x02xytrailing"),
+        ] {
+            dispatch(&registry, Arc::clone(&values), Some(wire), &cancel)
+                .await
+                .unwrap();
+        }
+
+        assert_eq!(*values.lock(), vec![Bytes::from_static(b"xy"); 4]);
+
+        let truncated = Bytes::from_static(b"\xc4\x02x");
+        assert!(dispatch(&registry, values, Some(truncated), &cancel).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn retained_binary_events_release_the_receive_buffer() {
+        let registry = WsIoEventRegistry::new();
+        registry.on("e", async |saved: Arc<parking_lot::Mutex<Option<Arc<Bytes>>>>, data| {
+            *saved.lock() = Some(data);
+            Ok(())
+        });
+
+        let cancel = CancellationToken::new();
+        for codec in BUILTIN_CODECS {
+            for len in [4 * 1024, 8 * 1024] {
+                let data = Bytes::from(vec![7; len]);
+                let encoded = codec.encode_data(&data).unwrap();
+                let mut buffer = vec![0; 256 * 1024];
+                let offset = buffer.len() - encoded.len();
+                buffer[offset..].copy_from_slice(&encoded);
+                let owner = Arc::<[u8]>::from(buffer);
+                let original = Arc::downgrade(&owner);
+                let input = Bytes::from_owner(owner).slice(offset..);
+                let saved = Arc::new(parking_lot::Mutex::new(None));
+                registry
+                    .dispatch_event_packet(Arc::clone(&saved), "e", codec, Some(input), &cancel)
+                    .await
+                    .unwrap();
+
+                assert_eq!(saved.lock().as_deref(), Some(&data));
+                assert!(original.upgrade().is_none());
+            }
+        }
     }
 
     #[test]
