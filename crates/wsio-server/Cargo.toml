@@ -94,7 +94,7 @@ futures-util = { version = "0.3.34", default-features = false }
 http = "1.5.0"
 hyper = "1.13.0"
 hyper-util = { version = "0.1.21", features = ["tokio"] }
-kikiutils = { version = "1.0.1", features = ["atomic-enum-cell"] }
+kikiutils = { version = "1.1.0", features = ["atomic-enum-cell"] }
 num_enum = "0.7.6"
 parking_lot = "0.13.0"
 roaring = "0.12.0"

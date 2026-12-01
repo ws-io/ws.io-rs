@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use bytes::Bytes;
 use derive_more::Debug;
 use futures_util::future::BoxFuture;
 
@@ -9,13 +8,14 @@ use crate::{
     core::{
         error::WsIoResult,
         packet::codecs::WsIoPacketCodec,
+        transport::PreparedInitPacket,
         types::BoxAsyncUnaryResultHandler,
     },
     settings::WsIoServerSettings,
 };
 
 type InitRequestHandler = Box<
-    dyn for<'a> Fn(Arc<WsIoServerConnection>, &'a WsIoPacketCodec) -> BoxFuture<'a, WsIoResult<Option<Bytes>>>
+    dyn for<'a> Fn(Arc<WsIoServerConnection>, &'a WsIoServerSettings) -> BoxFuture<'a, WsIoResult<PreparedInitPacket>>
         + Send
         + Sync
         + 'static,

@@ -3,7 +3,6 @@ use std::{
     time::Duration,
 };
 
-use bytes::Bytes;
 use derive_more::Debug;
 use futures_util::future::BoxFuture;
 use tokio_tungstenite::tungstenite::{
@@ -18,6 +17,7 @@ use crate::{
             codecs::WsIoPacketCodec,
             transformers::WsIoPacketTransformer,
         },
+        transport::PreparedInitPacket,
         types::BoxAsyncUnaryResultHandler,
     },
     session::WsIoClientSession,
@@ -27,8 +27,8 @@ type InitHandler = Box<
     dyn for<'a> Fn(
             Arc<WsIoClientSession>,
             Option<&'a [u8]>,
-            &'a WsIoPacketCodec,
-        ) -> BoxFuture<'a, WsIoResult<Option<Bytes>>>
+            &'a WsIoClientConfig,
+        ) -> BoxFuture<'a, WsIoResult<PreparedInitPacket>>
         + Send
         + Sync
         + 'static,

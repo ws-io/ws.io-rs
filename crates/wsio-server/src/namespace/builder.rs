@@ -24,6 +24,7 @@ use crate::{
             codecs::WsIoPacketCodec,
             transformers::WsIoPacketTransformer,
         },
+        transport::prepare_init_packet,
         utils::path::resolve_path,
     },
     runtime::WsIoServerRuntime,
@@ -117,17 +118,20 @@ impl WsIoServerNamespaceBuilder {
         D: Serialize + Send + 'static,
     {
         let handler = Arc::new(handler);
-        self.config.init_request_handler = Some(Box::new(move |connection, packet_codec| {
+        self.config.init_request_handler = Some(Box::new(move |connection, settings| {
             let handler = Arc::clone(&handler);
             Box::pin(async move {
-                handler(connection)
-                    .await
-                    .map_err(|source| WsIoError::Handler {
-                        handler: "init request",
-                        source: source.into(),
-                    })?
-                    .map(|data| packet_codec.encode_data(&data))
-                    .transpose()
+                let data = handler(connection).await.map_err(|source| WsIoError::Handler {
+                    handler: "init request",
+                    source: source.into(),
+                })?;
+
+                prepare_init_packet(
+                    &settings.packet_codec,
+                    &settings.packet_transformer,
+                    settings.max_outgoing_message_size,
+                    data.as_ref(),
+                )
             })
         }));
 

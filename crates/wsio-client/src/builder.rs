@@ -33,6 +33,7 @@ use crate::{
             DEFAULT_MAX_OUTGOING_MESSAGE_SIZE,
             DEFAULT_MAX_PENDING_EVENT_BYTES,
             default_websocket_config,
+            prepare_init_packet,
             validate_transport_config,
         },
         utils::path::resolve_path,
@@ -142,9 +143,9 @@ impl WsIoClientBuilder {
         /// Expiry closes a connected WebSocket session still waiting for the server init packet.
         init_packet_timeout(duration: Duration);
 
-        /// The limit applies to encoded, transformed payloads before queueing. Each packet occupies one
-        /// WebSocket frame, so the peer must accept frames of this size. Sending large packets can grow
-        /// the connection's retained WebSocket write buffer.
+        /// The 4 MiB default limit applies to encoded, transformed payloads before queueing. Each packet
+        /// occupies one WebSocket frame, so the peer must accept frames of this size. Sending large
+        /// packets can grow the connection's retained WebSocket write buffer.
         max_outgoing_message_size(max_outgoing_message_size: usize);
 
         /// Each session has its own budget, from 1 through `u32::MAX`; an event larger than the budget
@@ -171,6 +172,7 @@ impl WsIoClientBuilder {
 
         reconnect_delay(delay: Duration);
 
+        /// Incoming WebSocket frames and messages each default to a 4 MiB limit.
         websocket_config(websocket_config: WebSocketConfig);
     }
 
@@ -215,6 +217,8 @@ impl WsIoClientBuilder {
 
     /// Runs before [`Self::connect_timeout`] starts. Errors and unwinding panics end the attempt and
     /// enter the reconnect loop. Disconnecting drops the in-flight modifier future.
+    /// Tungstenite logs the full upgrade request, including query parameters and authorization
+    /// headers, when the `tungstenite::handshake::client` log target is enabled at TRACE.
     pub fn request_modifier<M, Fut>(mut self, modifier: M) -> Self
     where
         M: Fn(Request<()>) -> Fut + Send + Sync + 'static,
@@ -249,17 +253,22 @@ impl WsIoClientBuilder {
         R: Serialize + Send + 'static,
     {
         let handler = Arc::new(handler);
-        self.config.init_handler = Some(Box::new(move |session, bytes, packet_codec| {
+        self.config.init_handler = Some(Box::new(move |session, bytes, config| {
             let handler = Arc::clone(&handler);
             Box::pin(async move {
-                handler(session, bytes.map(|bytes| packet_codec.decode_data(bytes)).transpose()?)
-                    .await
-                    .map_err(|source| WsIoError::Handler {
-                        handler: "init",
-                        source: source.into(),
-                    })?
-                    .map(|data| packet_codec.encode_data(&data))
-                    .transpose()
+                let packet_codec = &config.packet_codec;
+                let request = bytes.map(|bytes| packet_codec.decode_data(bytes)).transpose()?;
+                let response = handler(session, request).await.map_err(|source| WsIoError::Handler {
+                    handler: "init",
+                    source: source.into(),
+                })?;
+
+                prepare_init_packet(
+                    packet_codec,
+                    &config.packet_transformer,
+                    config.max_outgoing_message_size,
+                    response.as_ref(),
+                )
             })
         }));
 

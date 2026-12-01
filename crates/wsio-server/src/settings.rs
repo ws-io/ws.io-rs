@@ -132,9 +132,9 @@ macro_rules! builder_settings_setters {
             /// The timer starts before the server init packet is queued.
             init_response_timeout(duration: Duration);
 
-            /// Caps transformed Binary payloads before framing. The peer must accept frames this large
-            /// because messages are sent unfragmented. Large sends can leave a buffer this large
-            /// retained per connection.
+            /// Caps transformed Binary payloads before framing at 4 MiB by default. The peer must
+            /// accept frames this large because messages are sent unfragmented. Large sends can leave
+            /// a buffer this large retained per connection.
             max_outgoing_message_size(max_outgoing_message_size: usize);
 
             /// Per-connection budget for received events awaiting dispatch, from 1 through `u32::MAX`;
@@ -153,8 +153,8 @@ macro_rules! builder_settings_setters {
             /// Applies to complete encoded packets. Clients must use the same transformer.
             packet_transformer(packet_transformer: WsIoPacketTransformer);
 
-            /// Defaults to 8 KiB read and write buffers, an 8 MiB frame limit, a 16 MiB message limit, and
-            /// a write buffer limit that fits the default outgoing message size.
+            /// Defaults to 8 KiB read and write buffers, 4 MiB limits for each incoming frame and
+            /// message, and a write buffer limit that fits the default outgoing message size.
             websocket_config(websocket_config: WebSocketConfig);
         }
 

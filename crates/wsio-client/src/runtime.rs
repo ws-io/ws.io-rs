@@ -48,6 +48,7 @@ use crate::{
         packet::WsIoPacket,
         traits::task::spawner::TaskSpawner,
         transport::{
+            encode_event_to_message,
             encode_packet_to_message,
             shutdown_websocket_stream_tasks,
             write_websocket_messages,
@@ -158,8 +159,6 @@ impl WsIoClientRuntime {
             #[cfg(feature = "tracing")]
             tracing::trace!("dequeued client event message for delivery");
             loop {
-                // Create this before checking readiness so it observes concurrent notify_waiters calls.
-                let notified = self.session_ready.notified();
                 if let Some(session) = self.session.load_full()
                     && let Some(permit) = session.reserve_event_slot().await
                 {
@@ -167,7 +166,7 @@ impl WsIoClientRuntime {
                     break;
                 }
 
-                notified.await;
+                self.session_ready.notified().await;
             }
         }
     }
@@ -175,22 +174,17 @@ impl WsIoClientRuntime {
     async fn connection_loop(self: Arc<Self>, run: Arc<WsIoClientRun>) {
         let mut failures = 0_u32;
         while !run.cancel_token.is_cancelled() {
-            #[cfg_attr(
-                not(feature = "tracing"),
-                expect(
-                    clippy::unnecessary_lazy_evaluations,
-                    reason = "the closure logs the error with tracing"
-                )
-            )]
-            let reached_ready = self.run_connection(&run).await.unwrap_or_else(|_err| {
-                #[cfg(feature = "tracing")]
-                tracing::debug!(
-                    error = &_err as &(dyn std::error::Error + 'static),
-                    "client connection attempt failed"
-                );
-
-                false
-            });
+            let reached_ready = self
+                .run_connection(&run)
+                .await
+                .inspect_err(|_err| {
+                    #[cfg(feature = "tracing")]
+                    tracing::debug!(
+                        error = _err as &(dyn std::error::Error + 'static),
+                        "client connection attempt failed"
+                    );
+                })
+                .unwrap_or(false);
 
             failures = if reached_ready { 0 } else { failures.saturating_add(1) };
 
@@ -310,9 +304,8 @@ impl WsIoClientRuntime {
         #[cfg(feature = "tracing")]
         tracing::debug!("WebSocket connection established");
 
-        let (session, message_rx, event_queue_rx) = WsIoClientSession::new(Arc::clone(self), Arc::clone(run));
+        let (session, message_rx) = WsIoClientSession::new(Arc::clone(self), Arc::clone(run));
         session.start_init_timeout();
-        session.start_event_dispatcher(event_queue_rx);
 
         // Publish the session before transport tasks can signal readiness.
         self.session.store(Some(Arc::clone(&session)));
@@ -322,10 +315,14 @@ impl WsIoClientRuntime {
         // Created before spawning so the guard fires even if the task panics or never starts.
         let cancel_on_read_exit = session.cancel_token().drop_guard();
         let read_ws_stream_task = tokio::task::spawn(async move {
+            let mut event_queue = None;
             let _cancel_on_read_exit = cancel_on_read_exit;
             while let Some(message) = ws_stream_reader.next().await {
                 let packet_handling_failed = match message {
-                    Ok(Message::Binary(bytes)) => session_clone.handle_incoming_packet(bytes).await.is_err(),
+                    Ok(Message::Binary(bytes)) => session_clone
+                        .handle_incoming_packet(bytes, &mut event_queue)
+                        .await
+                        .is_err(),
                     Ok(Message::Text(_)) => true,
                     // The next read flushes tungstenite's Close reply.
                     Ok(Message::Close(_)) => {
@@ -410,10 +407,13 @@ impl WsIoClientRuntime {
             biased;
             () = send_event_message_tx.closed() => return Err(disconnected()),
             result = async {
-                let message = {
-                    let packet = WsIoPacket::from_event_data(event, data, &self.config.packet_codec)?;
-                    self.encode_packet_to_message(&packet).await?
-                };
+                let message = encode_event_to_message(
+                    &self.config.packet_codec,
+                    &self.config.packet_transformer,
+                    self.config.max_outgoing_message_size,
+                    event,
+                    data,
+                ).await?;
 
                 send_event_message_tx.send(message).await.map_err(|_| disconnected())
             } => result?,

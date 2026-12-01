@@ -1,19 +1,21 @@
 use std::{
-    panic::AssertUnwindSafe,
+    fmt,
     sync::{
         Arc,
+        LazyLock,
         Weak,
-        atomic::{
-            AtomicBool,
-            Ordering,
-        },
     },
 };
 
-use dashmap::DashMap;
-use foldhash::fast::RandomState;
+use dashmap::{
+    DashMap,
+    mapref::one::Ref,
+};
+use foldhash::{
+    HashMap,
+    fast::RandomState,
+};
 use futures_util::{
-    FutureExt,
     SinkExt,
     StreamExt,
 };
@@ -63,25 +65,57 @@ use crate::{
         packet::WsIoPacket,
         traits::task::spawner::TaskSpawner,
         transport::{
+            encode_event_to_message,
             encode_packet_to_message,
             shutdown_websocket_stream_tasks,
             write_websocket_messages,
         },
-        utils::lifecycle::WsIoLifecycleCompletionSlot,
+        utils::{
+            call_catching_unwind,
+            lifecycle::WsIoLifecycleCompletionSlot,
+        },
     },
     runtime::WsIoServerRuntime,
 };
 
-#[derive(Debug)]
 pub struct WsIoServerNamespace {
     pub(crate) cancel_token: CancellationToken,
     pub(crate) config: WsIoServerNamespaceConfig,
-    connections: DashMap<u64, Arc<WsIoServerConnection>, RandomState>,
-    connection_task_tracker: parking_lot::Mutex<TaskTracker>,
-    rooms: DashMap<String, RoaringTreemap, RandomState>,
+    connections: parking_lot::RwLock<HashMap<u64, Arc<WsIoServerConnection>>>,
+    connection_task_tracker: TaskTracker,
+    rooms: LazyLock<DashMap<Arc<str>, RoaringTreemap, RandomState>>,
     runtime: Weak<WsIoServerRuntime>,
     shutdown_completion: Arc<WsIoLifecycleCompletionSlot>,
-    running: AtomicBool,
+}
+
+impl fmt::Debug for WsIoServerNamespace {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut debug = f.debug_struct("WsIoServerNamespace");
+        debug
+            .field("cancel_token", &self.cancel_token)
+            .field("config", &self.config)
+            .field(
+                "connections",
+                &fmt::from_fn(|f| {
+                    // A formatter can block while writing each connection to its destination.
+                    let connections: Vec<_> = self.connections.read().values().cloned().collect();
+                    f.debug_map()
+                        .entries(connections.into_iter().map(|connection| (connection.id(), connection)))
+                        .finish()
+                }),
+            )
+            .field("connection_task_tracker", &self.connection_task_tracker);
+
+        match LazyLock::get(&self.rooms) {
+            Some(rooms) => debug.field("rooms", rooms),
+            None => debug.field("rooms", &format_args!("{{}}")),
+        };
+
+        debug
+            .field("runtime", &self.runtime)
+            .field("shutdown_completion", &self.shutdown_completion)
+            .finish()
+    }
 }
 
 impl WsIoServerNamespace {
@@ -89,12 +123,11 @@ impl WsIoServerNamespace {
         Arc::new(Self {
             cancel_token: CancellationToken::new(),
             config,
-            connections: DashMap::default(),
-            connection_task_tracker: parking_lot::Mutex::new(TaskTracker::new()),
-            rooms: DashMap::default(),
+            connections: parking_lot::RwLock::default(),
+            connection_task_tracker: TaskTracker::new(),
+            rooms: LazyLock::new(DashMap::default),
             runtime: Arc::downgrade(runtime),
             shutdown_completion: Arc::new(WsIoLifecycleCompletionSlot::default()),
-            running: AtomicBool::new(true),
         })
     }
 
@@ -148,10 +181,7 @@ impl WsIoServerNamespace {
             return Ok(());
         }
 
-        let (connection, message_rx, event_queue_rx) =
-            WsIoServerConnection::new(headers, Arc::clone(self), request_uri);
-
-        connection.start_event_dispatcher(event_queue_rx);
+        let (connection, message_rx) = WsIoServerConnection::new(headers, Arc::clone(self), request_uri);
 
         #[cfg(feature = "tracing")]
         tracing::debug!(
@@ -166,6 +196,7 @@ impl WsIoServerNamespace {
         // Created before spawning so the guard fires even if the task panics or never starts.
         let cancel_on_read_exit = connection.cancel_token().drop_guard();
         let read_ws_stream_task = tokio::task::spawn(async move {
+            let mut event_queue = None;
             let _cancel_on_read_exit = cancel_on_read_exit;
             loop {
                 let message = if let Some(idle_timeout) = connection_idle_timeout
@@ -188,9 +219,10 @@ impl WsIoServerNamespace {
 
                 let packet_handling_failed = match message {
                     // Single-byte client heartbeats refresh the idle timeout.
-                    Ok(Message::Binary(bytes)) if bytes.len() != 1 => {
-                        connection_clone.handle_incoming_packet(bytes).await.is_err()
-                    },
+                    Ok(Message::Binary(bytes)) if bytes.len() != 1 => connection_clone
+                        .handle_incoming_packet(bytes, &mut event_queue)
+                        .await
+                        .is_err(),
                     Ok(Message::Close(_)) => {
                         #[cfg(feature = "tracing")]
                         tracing::debug!(
@@ -231,7 +263,7 @@ impl WsIoServerNamespace {
         select! {
             biased;
             () = cancel_token.cancelled() => {},
-            result = AssertUnwindSafe(connection.init()).catch_unwind() => match result {
+            result = call_catching_unwind(|| connection.init()) => match result {
                 Ok(Ok(())) => {
                     #[cfg(feature = "tracing")]
                     tracing::debug!(connection_id = connection.id(), "server connection initialized");
@@ -269,38 +301,29 @@ impl WsIoServerNamespace {
     }
 
     async fn shutdown_inner(self: &Arc<Self>) {
-        let connection_task_tracker = {
-            let connection_task_tracker = self.connection_task_tracker.lock();
-            if !self.running.swap(false, Ordering::SeqCst) {
-                return;
-            }
+        if !self.connection_task_tracker.close() {
+            return;
+        }
 
-            #[cfg(feature = "tracing")]
-            tracing::info!(namespace = self.config.path, "shutting down namespace");
-
-            connection_task_tracker.close();
-            connection_task_tracker.clone()
-        };
-
+        #[cfg(feature = "tracing")]
+        tracing::info!(namespace = self.config.path, "shutting down namespace");
         self.cancel_token.cancel();
         self.close_all();
-        connection_task_tracker.wait().await;
+        self.connection_task_tracker.wait().await;
 
         #[cfg(feature = "tracing")]
         tracing::info!(namespace = self.config.path, "namespace stopped");
     }
 
     #[inline]
-    pub(crate) fn add_connection_id_to_room(&self, room_name: &str, connection_id: u64) {
-        if let Some(mut room) = self.rooms.get_mut(room_name) {
-            room.insert(connection_id);
-            return;
-        }
+    pub(crate) fn add_connection_id_to_room(&self, room_name: &str, connection_id: u64) -> Arc<str> {
+        let mut room = match self.rooms.get_mut(room_name) {
+            Some(room) => room,
+            None => self.rooms.entry(Arc::from(room_name)).or_default(),
+        };
 
-        self.rooms
-            .entry(room_name.to_owned())
-            .or_default()
-            .insert(connection_id);
+        room.insert(connection_id);
+        Arc::clone(room.key())
     }
 
     #[inline]
@@ -319,8 +342,14 @@ impl WsIoServerNamespace {
         event: &str,
         data: Option<&D>,
     ) -> WsIoResult<Message> {
-        let packet = WsIoPacket::from_event_data(event, data, &self.config.settings.packet_codec)?;
-        self.encode_packet_to_message(&packet).await
+        encode_event_to_message(
+            &self.config.settings.packet_codec,
+            &self.config.settings.packet_transformer,
+            self.config.settings.max_outgoing_message_size,
+            event,
+            data,
+        )
+        .await
     }
 
     #[inline]
@@ -337,14 +366,12 @@ impl WsIoServerNamespace {
             "spawning WebSocket upgrade task"
         );
 
-        // Serialize task admission with the start of shutdown.
-        let connection_task_tracker = self.connection_task_tracker.lock();
         if !self.is_running() {
             return;
         }
 
         let namespace = Arc::clone(self);
-        connection_task_tracker.spawn(async move {
+        let task = self.connection_task_tracker.track_future(async move {
             let upgrade_result = select! {
                 biased;
                 () = namespace.cancel_token.cancelled() => return,
@@ -378,6 +405,12 @@ impl WsIoServerNamespace {
                 },
             }
         });
+
+        // A closed tracker still accepts futures. Register before the final check so shutdown
+        // either waits for this upgrade or prevents it from starting.
+        if self.is_running() {
+            tokio::task::spawn(task);
+        }
     }
 
     #[inline]
@@ -390,8 +423,8 @@ impl WsIoServerNamespace {
             return false;
         }
 
-        self.connections.entry(connection.id()).or_insert_with(|| {
-            // Count the connection before publishing it, while the entry's write lock excludes removal.
+        self.connections.write().entry(connection.id()).or_insert_with(|| {
+            // Count the connection before publishing it, while the write lock excludes removal.
             runtime.increment_connection_count();
             Arc::clone(connection)
         });
@@ -408,7 +441,8 @@ impl WsIoServerNamespace {
 
     #[inline]
     pub(crate) fn remove_connection(&self, id: u64) {
-        if self.connections.remove(&id).is_some()
+        let removed = self.connections.write().remove(&id);
+        if removed.is_some()
             && let Some(runtime) = self.runtime.upgrade()
         {
             runtime.decrement_connection_count();
@@ -417,10 +451,16 @@ impl WsIoServerNamespace {
 
     #[inline]
     pub(crate) fn remove_connection_id_from_room(&self, room_name: &str, connection_id: u64) {
-        self.rooms.remove_if_mut(room_name, |_, members| {
-            members.remove(connection_id);
-            members.is_empty()
-        });
+        if let Some(rooms) = LazyLock::get(&self.rooms) {
+            rooms.remove_if_mut(room_name, |_, members| {
+                members.remove(connection_id);
+                members.is_empty()
+            });
+        }
+    }
+
+    fn room(&self, name: &str) -> Option<Ref<'_, Arc<str>, RoaringTreemap>> {
+        LazyLock::get(&self.rooms)?.get(name)
     }
 
     pub fn close_all(self: &Arc<Self>) {
@@ -429,11 +469,11 @@ impl WsIoServerNamespace {
 
     #[inline]
     pub(crate) fn is_running(&self) -> bool {
-        self.running.load(Ordering::SeqCst)
+        !self.connection_task_tracker.is_closed()
     }
 
     pub fn connection_count(&self) -> usize {
-        self.connections.len()
+        self.connections.read().len()
     }
 
     pub async fn disconnect_all(self: &Arc<Self>) {
@@ -462,7 +502,7 @@ impl WsIoServerNamespace {
 
     #[inline]
     pub fn room_connection_count(&self, room_name: impl AsRef<str>) -> u64 {
-        self.rooms.get(room_name.as_ref()).map_or(0, |room| room.len())
+        self.room(room_name.as_ref()).map_or(0, |room| room.len())
     }
 
     /// Holding a namespace does not keep the server runtime alive.
@@ -780,9 +820,39 @@ mod tests {
             .build()
             .unwrap();
 
+        let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (closed_tx, mut closed_rx) = tokio::sync::mpsc::unbounded_channel();
+        let handler_dropped = CancellationToken::new();
         let namespace = server
             .new_namespace_builder("/test")
             .packet_codec(WsIoPacketCodec::Msgpack)
+            .on_connect(move |connection| {
+                connection.join(["room"]);
+                let dropped = handler_dropped.clone();
+                let started = started_tx.clone();
+                connection.on("inflight", move |_, _: Arc<()>| {
+                    let dropped = dropped.clone().drop_guard();
+                    let started = started.clone();
+                    async move {
+                        let _dropped = dropped;
+                        started.send(()).unwrap();
+                        pending().await
+                    }
+                });
+
+                let dropped = handler_dropped.clone();
+                let closed = closed_tx.clone();
+                connection.on_close(move |connection| {
+                    let namespace = connection.namespace();
+                    closed
+                        .send((dropped.is_cancelled(), namespace.room_connection_count("room")))
+                        .unwrap();
+
+                    async { Ok(()) }
+                });
+
+                async { Ok(()) }
+            })
             .register()
             .unwrap();
 
@@ -807,6 +877,17 @@ mod tests {
             .unwrap();
 
         assert!(matches!(next_packet_type(&mut client).await, WsIoPacketType::Ready));
+        let event = WsIoPacketCodec::Msgpack
+            .encode(&WsIoPacket::new_event("inflight", None))
+            .unwrap();
+
+        timeout(TEST_TIMEOUT, client.send(Message::Binary(event)))
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(timeout(TEST_TIMEOUT, started_rx.recv()).await.unwrap(), Some(()));
+
         timeout(TEST_TIMEOUT, namespace.disconnect_all()).await.unwrap();
         assert!(matches!(
             next_packet_type(&mut client).await,
@@ -820,6 +901,7 @@ mod tests {
         // connection first, so the stream ends cleanly well before the 60-second grace period.
         let end = timeout(TEST_TIMEOUT, client.next()).await.unwrap();
         assert!(end.is_none(), "{end:?}");
+        assert_eq!(timeout(TEST_TIMEOUT, closed_rx.recv()).await.unwrap(), Some((true, 0)));
         drop(client);
         timeout(TEST_TIMEOUT, http_task).await.unwrap().unwrap();
     }

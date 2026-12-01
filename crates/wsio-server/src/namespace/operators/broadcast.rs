@@ -52,10 +52,12 @@ impl WsIoServerNamespaceBroadcastOperator {
         };
 
         for room_name in &self.exclude_rooms {
-            if let Some(room) = self.namespace.rooms.get(room_name) {
+            if let Some(room) = self.namespace.room(room_name) {
                 excluded_connection_ids |= room.value();
             }
         }
+
+        let includes_id = |id| excluded_connection_id != Some(id) && !excluded_connection_ids.contains(id);
 
         #[cfg(feature = "tracing")]
         let mut target_count = 0_usize;
@@ -69,28 +71,41 @@ impl WsIoServerNamespaceBroadcastOperator {
         };
 
         if self.include_rooms.is_empty() {
-            for entry in &self.namespace.connections {
-                let id = *entry.key();
-                if excluded_connection_id != Some(id) && !excluded_connection_ids.contains(id) {
-                    visit(entry.value());
+            for (&id, connection) in self.namespace.connections.read().iter() {
+                if includes_id(id) {
+                    visit(connection);
                 }
             }
         } else {
+            let mut singleton = None;
             let mut target_connection_ids = RoaringTreemap::new();
             for room_name in &self.include_rooms {
-                if let Some(room) = self.namespace.rooms.get(room_name) {
-                    target_connection_ids |= room.value();
+                if let Some(room) = self.namespace.room(room_name) {
+                    if self.include_rooms.len() == 1 && room.len() == 1 {
+                        singleton = room.min();
+                    } else {
+                        target_connection_ids |= room.value();
+                    }
                 }
             }
 
-            target_connection_ids -= excluded_connection_ids;
-            if let Some(id) = excluded_connection_id {
-                target_connection_ids.remove(id);
-            }
+            if let Some(id) = singleton {
+                if includes_id(id)
+                    && let Some(connection) = self.namespace.connections.read().get(&id)
+                {
+                    visit(connection);
+                }
+            } else {
+                target_connection_ids -= excluded_connection_ids;
+                if let Some(id) = excluded_connection_id {
+                    target_connection_ids.remove(id);
+                }
 
-            for target_connection_id in target_connection_ids {
-                if let Some(entry) = self.namespace.connections.get(&target_connection_id) {
-                    visit(entry.value());
+                let connections = self.namespace.connections.read();
+                for target_connection_id in target_connection_ids {
+                    if let Some(connection) = connections.get(&target_connection_id) {
+                        visit(connection);
+                    }
                 }
             }
         }
@@ -325,6 +340,15 @@ mod tests {
             ),
             (namespace.to(["red"]).except(["red"]), &[]),
             (namespace.to(["missing"]), &[]),
+            (namespace.to(["excluded"]), &[third.id()]),
+            (namespace.to(["excluded"]).except(["blue"]), &[]),
+            (namespace.to(["excluded"]).except_connection_ids([third.id()]), &[]),
+            (
+                namespace
+                    .to(["excluded"])
+                    .except_connection_ids([first.id(), third.id()]),
+                &[],
+            ),
             (
                 namespace
                     .to(["red"])

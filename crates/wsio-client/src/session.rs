@@ -40,6 +40,7 @@ use crate::{
         transport::{
             PendingEvent,
             PendingEventBudget,
+            PreparedInitPacket,
         },
         utils::call_catching_unwind,
     },
@@ -61,22 +62,14 @@ enum SessionState {
 }
 
 type TaskSlot = parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>;
-
-fn abort_task(slot: &TaskSlot) {
-    let task = slot.lock().take();
-    if let Some(task) = task {
-        task.abort();
-    }
-}
+pub(super) type IncomingEventQueue = (tokio::sync::mpsc::Sender<PendingEvent>, PendingEventBudget);
 
 #[derive(Debug)]
 pub struct WsIoClientSession {
     cancel_token: CancellationToken,
     event_dispatcher_task: TaskSlot,
-    event_queue_tx: tokio::sync::mpsc::Sender<PendingEvent>,
     handshake_timeout_task: TaskSlot,
     message_tx: tokio::sync::mpsc::Sender<Message>,
-    pending_event_budget: PendingEventBudget,
     reached_ready: AtomicBool,
     run: Arc<WsIoClientRun>,
     runtime: Arc<WsIoClientRuntime>,
@@ -94,36 +87,38 @@ impl WsIoClientSession {
     pub(crate) fn new(
         runtime: Arc<WsIoClientRuntime>,
         run: Arc<WsIoClientRun>,
-    ) -> (
-        Arc<Self>,
-        tokio::sync::mpsc::Receiver<Message>,
-        tokio::sync::mpsc::Receiver<PendingEvent>,
-    ) {
-        let channel_capacity = runtime.config.channel_capacity;
-        let (event_queue_tx, event_queue_rx) = tokio::sync::mpsc::channel(channel_capacity);
-        let (message_tx, message_rx) = tokio::sync::mpsc::channel(channel_capacity);
-        let pending_event_budget = PendingEventBudget::new(runtime.config.max_pending_event_bytes);
+    ) -> (Arc<Self>, tokio::sync::mpsc::Receiver<Message>) {
+        let (message_tx, message_rx) = tokio::sync::mpsc::channel(runtime.config.channel_capacity);
 
         (
             Arc::new(Self {
                 cancel_token: CancellationToken::new(),
                 event_dispatcher_task: parking_lot::Mutex::new(None),
-                event_queue_tx,
                 handshake_timeout_task: parking_lot::Mutex::new(None),
                 message_tx,
-                pending_event_budget,
                 reached_ready: AtomicBool::new(false),
                 run,
                 runtime,
                 state: AtomicEnumCell::new(SessionState::AwaitingInit),
             }),
             message_rx,
-            event_queue_rx,
         )
     }
 
+    fn abort_handshake_timeout(&self) {
+        let task = self.handshake_timeout_task.lock().take();
+        if let Some(task) = task {
+            task.abort();
+        }
+    }
+
     #[inline]
-    async fn handle_event_packet(&self, packet: WsIoPacket, decoded_len: usize) -> WsIoResult<()> {
+    async fn handle_event_packet(
+        self: &Arc<Self>,
+        packet: WsIoPacket,
+        decoded_len: usize,
+        event_queue: &mut Option<IncomingEventQueue>,
+    ) -> WsIoResult<()> {
         #[cfg(feature = "tracing")]
         tracing::trace!(
             event = packet.key.as_deref().unwrap_or_default(),
@@ -135,8 +130,9 @@ impl WsIoClientSession {
             biased;
             () = self.cancel_token.cancelled() => Ok(()),
             result = async {
-                let permit = self.pending_event_budget.acquire(decoded_len).await;
-                self.event_queue_tx.send((packet, permit)).await
+                let (event_tx, budget) = event_queue.get_or_insert_with(|| self.start_event_dispatcher());
+                let permit = budget.acquire(decoded_len).await;
+                event_tx.send((packet, permit)).await
             } => result.map_err(|_| WsIoError::invalid_state("dispatch event", SessionState::Closed)),
         }
     }
@@ -153,12 +149,13 @@ impl WsIoClientSession {
         #[cfg(feature = "tracing")]
         tracing::debug!("received server init packet");
 
-        abort_task(&self.handshake_timeout_task);
+        self.abort_handshake_timeout();
 
-        let response_data = if let Some(init_handler) = &self.runtime.config.init_handler {
+        let config = &self.runtime.config;
+        let response = if let Some(init_handler) = &config.init_handler {
             let handler = timeout(
-                self.runtime.config.init_handler_timeout,
-                init_handler(Arc::clone(self), packet_data, &self.runtime.config.packet_codec),
+                config.init_handler_timeout,
+                init_handler(Arc::clone(self), packet_data, config),
             );
 
             // `Ok` keeps the read task reading so the close handshake can still complete.
@@ -173,13 +170,13 @@ impl WsIoClientSession {
                 tracing::warn!("client init handler timed out");
                 return Err(WsIoError::Timeout {
                     operation: "init handler",
-                    timeout: self.runtime.config.init_handler_timeout,
+                    timeout: config.init_handler_timeout,
                 });
             };
 
             result?
         } else {
-            None
+            PreparedInitPacket::default()
         };
 
         // Only closing can interrupt the handshake while its handler is running.
@@ -191,16 +188,9 @@ impl WsIoClientSession {
             return Ok(());
         }
 
-        self.start_handshake_timeout(
-            SessionState::AwaitingReady,
-            self.runtime.config.ready_packet_timeout,
-            "ready",
-        );
+        self.start_handshake_timeout(SessionState::AwaitingReady, config.ready_packet_timeout, "ready");
 
-        let message = self
-            .runtime
-            .encode_packet_to_message(&WsIoPacket::new_init(response_data))
-            .await?;
+        let message = self.runtime.encode_packet_to_message(&response.into_packet()?).await?;
 
         self.send_message(message).await
     }
@@ -218,9 +208,10 @@ impl WsIoClientSession {
         tracing::debug!("client session is ready");
         self.reached_ready.store(true, Ordering::Relaxed);
 
-        abort_task(&self.handshake_timeout_task);
+        self.abort_handshake_timeout();
 
-        self.runtime.session_ready.notify_waiters();
+        // Only the event forwarder waits for readiness. Keep a permit if it has not started waiting yet.
+        self.runtime.session_ready.notify_one();
 
         if let Some(on_session_ready_handler) = &self.runtime.config.on_session_ready_handler {
             self.spawn_task(on_session_ready_handler(Arc::clone(self)));
@@ -249,10 +240,7 @@ impl WsIoClientSession {
         #[cfg(feature = "tracing")]
         tracing::debug!("cleaning up client session");
 
-        self.state.store(SessionState::Closing);
-
-        // Transport failure can reach cleanup directly without calling close().
-        self.cancel_token.cancel();
+        self.close();
 
         let event_dispatcher_task = self.event_dispatcher_task.lock().take();
         if let Some(event_dispatcher_task) = event_dispatcher_task {
@@ -260,7 +248,7 @@ impl WsIoClientSession {
             let _ = event_dispatcher_task.await;
         }
 
-        abort_task(&self.handshake_timeout_task);
+        self.abort_handshake_timeout();
 
         // Runs inside the reconnect loop, so a panicking handler must not end that loop.
         if let Some(on_session_close_handler) = &self.runtime.config.on_session_close_handler {
@@ -290,17 +278,15 @@ impl WsIoClientSession {
 
     #[inline]
     pub(super) fn close(&self) {
-        let Ok(_previous) = self.state.try_update(|state| match state {
+        if let Ok(previous) = self.state.try_update(|state| match state {
             SessionState::Closed | SessionState::Closing => None,
             SessionState::AwaitingInit
             | SessionState::AwaitingReady
             | SessionState::Initiating
             | SessionState::Ready => Some(SessionState::Closing),
-        }) else {
-            return;
-        };
-
-        self.on_closing(_previous);
+        }) {
+            self.on_closing(previous);
+        }
     }
 
     pub(super) async fn reserve_event_slot(&self) -> Option<tokio::sync::mpsc::Permit<'_, Message>> {
@@ -313,7 +299,11 @@ impl WsIoClientSession {
         self.is_ready().then_some(permit)
     }
 
-    pub(super) async fn handle_incoming_packet(self: &Arc<Self>, encoded_packet: Bytes) -> WsIoResult<()> {
+    pub(super) async fn handle_incoming_packet(
+        self: &Arc<Self>,
+        encoded_packet: Bytes,
+        event_queue: &mut Option<IncomingEventQueue>,
+    ) -> WsIoResult<()> {
         let (packet, decoded_len) = {
             let config = &self.runtime.config;
             let decoded_packet = config.packet_transformer.decode(encoded_packet).await?;
@@ -336,7 +326,9 @@ impl WsIoClientSession {
                 self.run.request_disconnect(&self.runtime);
                 Ok(())
             },
-            WsIoPacketType::Event if self.is_ready() => self.handle_event_packet(packet, decoded_len).await,
+            WsIoPacketType::Event if self.is_ready() => {
+                self.handle_event_packet(packet, decoded_len, event_queue).await
+            },
             WsIoPacketType::Init => self.handle_init_packet(packet.data.as_deref()).await,
             WsIoPacketType::Ready => self.handle_ready_packet(),
             _ => Ok(()),
@@ -380,10 +372,10 @@ impl WsIoClientSession {
         }
     }
 
-    pub(super) fn start_event_dispatcher(
-        self: &Arc<Self>,
-        mut event_queue_rx: tokio::sync::mpsc::Receiver<PendingEvent>,
-    ) {
+    fn start_event_dispatcher(self: &Arc<Self>) -> IncomingEventQueue {
+        let config = &self.runtime.config;
+        let (event_queue_tx, mut event_queue_rx) = tokio::sync::mpsc::channel(config.channel_capacity);
+        let budget = PendingEventBudget::new(config.max_pending_event_bytes);
         let session = Arc::clone(self);
         let task = tokio::task::spawn(async move {
             let dispatcher = session.runtime.event_registry.dispatch_queued_events(
@@ -412,7 +404,9 @@ impl WsIoClientSession {
             session.close();
         });
 
+        // Cleanup joins the read task before taking the dispatcher handle.
         *self.event_dispatcher_task.lock() = Some(task);
+        (event_queue_tx, budget)
     }
 
     pub fn client(&self) -> WsIoClient {
@@ -455,11 +449,7 @@ mod tests {
 
     fn new_session(
         configure: impl FnOnce(WsIoClientBuilder) -> WsIoClientBuilder,
-    ) -> (
-        Arc<WsIoClientSession>,
-        tokio::sync::mpsc::Receiver<Message>,
-        tokio::sync::mpsc::Receiver<PendingEvent>,
-    ) {
+    ) -> (Arc<WsIoClientSession>, tokio::sync::mpsc::Receiver<Message>) {
         let builder = WsIoClient::builder("ws://localhost/test").unwrap().channel_capacity(1);
         let runtime = configure(builder).build().unwrap().0;
         let run = runtime.current_run.load_full();
@@ -467,13 +457,21 @@ mod tests {
     }
 
     async fn incoming(session: &Arc<WsIoClientSession>, packet: WsIoPacket) -> WsIoResult<()> {
+        incoming_with_queue(session, packet, &mut None).await
+    }
+
+    async fn incoming_with_queue(
+        session: &Arc<WsIoClientSession>,
+        packet: WsIoPacket,
+        event_queue: &mut Option<IncomingEventQueue>,
+    ) -> WsIoResult<()> {
         let config = &session.runtime.config;
         let encoded_packet = config
             .packet_transformer
             .encode(config.packet_codec.encode(&packet)?)
             .await?;
 
-        session.handle_incoming_packet(encoded_packet).await
+        session.handle_incoming_packet(encoded_packet, event_queue).await
     }
 
     async fn decode_message(session: &WsIoClientSession, message: &Message) -> WsIoPacket {
@@ -505,7 +503,7 @@ mod tests {
 
         timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
         let _old_attempt = timeout(TEST_TIMEOUT, attempts.recv()).await.unwrap().unwrap();
-        let (stale_session, _messages, _events) =
+        let (stale_session, _messages) =
             WsIoClientSession::new(Arc::clone(&client.0), client.0.current_run.load_full());
 
         timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
@@ -531,25 +529,36 @@ mod tests {
 
     #[tokio::test]
     async fn handshake_rejects_out_of_order_packets_and_gates_events_until_ready() {
-        let (session, mut messages, mut events) = new_session(|builder| builder);
+        let (session, mut messages) = new_session(|builder| builder);
+        let (received, mut events) = tokio::sync::mpsc::unbounded_channel();
+        session.runtime.event_registry.on("e", move |_, value: Arc<u8>| {
+            std::future::ready(received.send(*value).map_err(anyhow::Error::from))
+        });
+
+        let event = |value: u8| {
+            WsIoPacket::new_event(
+                "e",
+                Some(session.runtime.config.packet_codec.encode_data(&value).unwrap()),
+            )
+        };
+
+        let mut event_queue = None;
+
         session.start_init_timeout();
         assert!(incoming(&session, WsIoPacket::new_ready()).await.is_err());
-        incoming(&session, WsIoPacket::new_event("early", None)).await.unwrap();
-        assert!(events.try_recv().is_err());
+        incoming_with_queue(&session, event(1), &mut event_queue).await.unwrap();
         incoming(&session, WsIoPacket::new_init(None)).await.unwrap();
         assert_eq!(session.state.get(), SessionState::AwaitingReady);
         messages.try_recv().unwrap();
-        incoming(&session, WsIoPacket::new_event("early", None)).await.unwrap();
-        assert!(events.try_recv().is_err());
+        incoming_with_queue(&session, event(2), &mut event_queue).await.unwrap();
         assert!(incoming(&session, WsIoPacket::new_init(None)).await.is_err());
         incoming(&session, WsIoPacket::new_ready()).await.unwrap();
         assert!(session.is_ready());
         assert!(incoming(&session, WsIoPacket::new_ready()).await.is_err());
-        incoming(&session, WsIoPacket::new_event("accepted", None))
-            .await
-            .unwrap();
+        incoming_with_queue(&session, event(3), &mut event_queue).await.unwrap();
 
-        assert_eq!(events.try_recv().unwrap().0.key.as_deref(), Some("accepted"));
+        assert_eq!(timeout(TEST_TIMEOUT, events.recv()).await.unwrap(), Some(3));
+        assert!(events.try_recv().is_err());
         session.close();
         assert!(session.reserve_event_slot().await.is_none());
 
@@ -568,7 +577,7 @@ mod tests {
         };
 
         for awaiting_ready in [false, true] {
-            let (session, mut messages, _) = new_session(configure);
+            let (session, mut messages) = new_session(configure);
             session.start_init_timeout();
             if awaiting_ready {
                 incoming(&session, WsIoPacket::new_init(None)).await.unwrap();
@@ -583,7 +592,7 @@ mod tests {
             session.cleanup().await;
         }
 
-        let (session, mut messages, _) = new_session(configure);
+        let (session, mut messages) = new_session(configure);
         ready(&session, &mut messages).await;
         advance(Duration::from_secs(3)).await;
         tokio::task::yield_now().await;
@@ -600,7 +609,7 @@ mod tests {
     )]
     async fn init_handler_failure_and_timeout_never_publish_ready_or_a_response() {
         for stalls in [false, true] {
-            let (session, mut messages, _) = new_session(|builder| {
+            let (session, mut messages) = new_session(|builder| {
                 builder.init_handler_timeout(Duration::from_secs(1)).with_init_handler(
                     move |_, _: Option<()>| async move {
                         if stalls {
@@ -638,11 +647,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn oversized_init_handler_response_is_rejected_before_sending() {
+        let (session, mut messages) = new_session(|builder| {
+            builder
+                .with_init_handler(async |_, _: Option<()>| Ok(Some(Bytes::from_static(&[0; 64]))))
+                .max_outgoing_message_size(32)
+        });
+
+        let error = incoming(&session, WsIoPacket::new_init(None)).await.unwrap_err();
+        assert!(matches!(
+            error,
+            WsIoError::MessageTooLarge {
+                limit: 32,
+                limit_name: "max_outgoing_message_size",
+                size: 71,
+            }
+        ));
+
+        assert!(messages.try_recv().is_err());
+        assert!(!session.is_ready());
+        session.cleanup().await;
+    }
+
+    #[tokio::test]
     async fn close_drops_a_running_init_handler_without_responding() {
         let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel();
         let handler_alive = Arc::new(());
         let handler_guard = Arc::clone(&handler_alive);
-        let (session, mut messages, _) = new_session(|builder| {
+        let (session, mut messages) = new_session(|builder| {
             builder
                 .init_handler_timeout(Duration::from_secs(60))
                 .with_init_handler(move |_, _: Option<()>| {
@@ -671,24 +703,34 @@ mod tests {
 
     #[tokio::test]
     async fn full_queues_do_not_block_close_or_event_waiters() {
-        let (session, mut messages, mut events) = new_session(|builder| builder);
+        let (session, mut messages) = new_session(|builder| builder);
         ready(&session, &mut messages).await;
         session.send_message(Message::Binary(Bytes::new())).await.unwrap();
         let mut waiting_for_slot = Box::pin(session.reserve_event_slot());
         assert!(poll!(&mut waiting_for_slot).is_pending());
 
-        incoming(&session, WsIoPacket::new_event("first", None)).await.unwrap();
-        let mut blocked = Box::pin(incoming(&session, WsIoPacket::new_event("blocked", None)));
+        let (started, mut starts) = tokio::sync::mpsc::unbounded_channel();
+        session.runtime.event_registry.on("e", move |_, _: Arc<()>| {
+            started.send(()).unwrap();
+            std::future::pending()
+        });
+
+        let event = || WsIoPacket::new_event("e", None);
+        let mut event_queue = None;
+        incoming_with_queue(&session, event(), &mut event_queue).await.unwrap();
+        timeout(TEST_TIMEOUT, starts.recv()).await.unwrap().unwrap();
+        incoming_with_queue(&session, event(), &mut event_queue).await.unwrap();
+
+        let mut blocked = Box::pin(incoming_with_queue(&session, event(), &mut event_queue));
         assert!(poll!(&mut blocked).is_pending());
         session.close();
         session.close();
         timeout(TEST_TIMEOUT, blocked).await.unwrap().unwrap();
         assert!(session.cancel_token.is_cancelled());
-        assert_eq!(events.try_recv().unwrap().0.key.as_deref(), Some("first"));
-        assert!(events.try_recv().is_err());
         messages.try_recv().unwrap();
         assert!(timeout(TEST_TIMEOUT, waiting_for_slot).await.unwrap().is_none());
         timeout(TEST_TIMEOUT, session.cleanup()).await.unwrap();
+        assert!(starts.try_recv().is_err());
     }
 
     #[tokio::test]
@@ -702,7 +744,7 @@ mod tests {
             .unwrap()
             .len();
 
-        let (session, mut messages, events) =
+        let (session, mut messages) =
             new_session(|builder| builder.channel_capacity(16).max_pending_event_bytes(2 * event_size));
 
         ready(&session, &mut messages).await;
@@ -719,7 +761,6 @@ mod tests {
             }
         });
 
-        session.start_event_dispatcher(events);
         let event = || {
             WsIoPacket::new_event(
                 "e",
@@ -727,10 +768,11 @@ mod tests {
             )
         };
 
-        incoming(&session, event()).await.unwrap();
+        let mut event_queue = None;
+        incoming_with_queue(&session, event(), &mut event_queue).await.unwrap();
         timeout(TEST_TIMEOUT, started_rx.recv()).await.unwrap().unwrap();
-        incoming(&session, event()).await.unwrap();
-        let mut blocked = Box::pin(incoming(&session, event()));
+        incoming_with_queue(&session, event(), &mut event_queue).await.unwrap();
+        let mut blocked = Box::pin(incoming_with_queue(&session, event(), &mut event_queue));
         assert!(poll!(&mut blocked).is_pending());
 
         release.add_permits(1);
@@ -747,7 +789,7 @@ mod tests {
     async fn cleanup_cancels_and_joins_dispatch_without_prior_close() {
         let closes = Arc::new(AtomicUsize::new(0));
         let observed = Arc::clone(&closes);
-        let (session, mut messages, events) = new_session(|builder| {
+        let (session, mut messages) = new_session(|builder| {
             builder.on_session_close(move |_| {
                 let observed = Arc::clone(&observed);
                 async move {
@@ -764,8 +806,11 @@ mod tests {
             park_until_dropped(started_tx.clone(), alive_tx.clone())
         });
 
-        session.start_event_dispatcher(events);
-        incoming(&session, WsIoPacket::new_event("e", None)).await.unwrap();
+        let mut event_queue = None;
+        incoming_with_queue(&session, WsIoPacket::new_event("e", None), &mut event_queue)
+            .await
+            .unwrap();
+
         timeout(TEST_TIMEOUT, started_rx.recv()).await.unwrap().unwrap();
         session.runtime.event_registry.off_by_handler_id("e", id);
         assert!(!session.cancel_token.is_cancelled());
@@ -788,7 +833,7 @@ mod tests {
     )]
     async fn stalled_or_panicking_close_hook_still_finishes_cleanup() {
         for panics in [false, true] {
-            let (session, _, _) = new_session(|builder| {
+            let (session, _) = new_session(|builder| {
                 builder
                     .on_session_close_handler_timeout(Duration::from_secs(1))
                     .on_session_close(move |_| async move {
@@ -806,7 +851,7 @@ mod tests {
     #[tokio::test]
     async fn init_exchange_is_typed_and_ready_hook_runs_once() {
         let (ready_tx, mut ready_rx) = tokio::sync::mpsc::unbounded_channel();
-        let (session, mut messages, _) = new_session(|builder| {
+        let (session, mut messages) = new_session(|builder| {
             builder
                 .with_init_handler(async move |_, data: Option<u32>| {
                     assert_eq!(data, Some(7));
@@ -849,7 +894,7 @@ mod tests {
 
     #[tokio::test]
     async fn close_cancels_managed_work_before_cleanup() {
-        let (session, _, _) = new_session(|builder| builder);
+        let (session, _) = new_session(|builder| builder);
         let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel();
         let (alive_tx, mut alive_rx) = tokio::sync::mpsc::unbounded_channel();
         session.spawn_task(park_until_dropped(started_tx, alive_tx));
@@ -862,7 +907,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn cleanup_aborts_pending_handshake_watchdogs() {
         for awaiting_ready in [false, true] {
-            let (session, mut messages, _) = new_session(|builder| builder);
+            let (session, mut messages) = new_session(|builder| builder);
             session.start_init_timeout();
             if awaiting_ready {
                 incoming(&session, WsIoPacket::new_init(None)).await.unwrap();
@@ -875,7 +920,7 @@ mod tests {
             assert!(!watchdog_abort.is_finished());
             session.cleanup().await;
             assert!(watchdog.lock().is_none());
-            // abort_task requests cancellation; it does not promise to join.
+            // The watchdog is aborted without joining it.
             timeout(TEST_TIMEOUT, async {
                 while !watchdog_abort.is_finished() {
                     tokio::task::yield_now().await;
