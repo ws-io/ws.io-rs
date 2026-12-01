@@ -1,11 +1,6 @@
 use std::{
     error::Error,
     fmt,
-    fmt::{
-        Debug as FmtDebug,
-        Display,
-        Formatter,
-    },
     time::Duration,
 };
 
@@ -87,7 +82,7 @@ impl WsIoError {
     }
 
     #[inline]
-    pub fn invalid_state(action: &'static str, state: impl FmtDebug) -> Self {
+    pub fn invalid_state(action: &'static str, state: impl fmt::Debug) -> Self {
         Self::InvalidState {
             action,
             state: format!("{state:?}"),
@@ -103,38 +98,32 @@ impl WsIoError {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum WsIoCodecOperation {
-    Decode,
-    DecodeData,
-    Encode,
-    EncodeData,
+macro_rules! operation {
+    ($name:ident { $($variant:ident => $label:literal,)+ }) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[non_exhaustive]
+        pub enum $name { $($variant,)+ }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(match self { $(Self::$variant => $label,)+ })
+            }
+        }
+    };
 }
 
-impl Display for WsIoCodecOperation {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Decode => "decode packet",
-            Self::DecodeData => "decode payload",
-            Self::Encode => "encode packet",
-            Self::EncodeData => "encode payload",
-        })
+operation! {
+    WsIoCodecOperation {
+        Decode => "decode packet",
+        DecodeData => "decode payload",
+        Encode => "encode packet",
+        EncodeData => "encode payload",
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum WsIoTransformerOperation {
-    Decode,
-    Encode,
-}
-
-impl Display for WsIoTransformerOperation {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Decode => "decode",
-            Self::Encode => "encode",
-        })
+operation! {
+    WsIoTransformerOperation {
+        Decode => "decode",
+        Encode => "encode",
     }
 }

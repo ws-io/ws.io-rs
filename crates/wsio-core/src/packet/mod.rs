@@ -1,8 +1,5 @@
 use bytes::Bytes;
-use serde::{
-    Deserialize,
-    Serialize,
-};
+use serde::Serialize;
 use serde_repr::{
     Deserialize_repr,
     Serialize_repr,
@@ -11,10 +8,7 @@ use serde_repr::{
 pub mod codecs;
 pub mod transformers;
 
-use crate::error::{
-    WsIoError,
-    WsIoResult,
-};
+use crate::error::WsIoResult;
 
 /// Every ws.io client, including the TypeScript one, shares these discriminants.
 ///
@@ -29,16 +23,6 @@ pub enum WsIoPacketType {
     Init = 2,
     Ready = 3,
 }
-
-#[derive(Deserialize)]
-struct InnerPacket(WsIoPacketType, Option<String>, Option<Bytes>);
-
-// Only slice-based deserializers can lend borrowed bytes, so reader-based CBOR decodes `InnerPacket`.
-#[derive(Deserialize)]
-struct BorrowedInnerPacket<'a>(WsIoPacketType, Option<String>, #[serde(borrow)] Option<&'a [u8]>);
-
-#[derive(Serialize)]
-struct InnerPacketRef<'a>(&'a WsIoPacketType, &'a Option<String>, &'a Option<Bytes>);
 
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -57,28 +41,6 @@ impl WsIoPacket {
         }
     }
 
-    #[inline]
-    pub(self) fn from_inner(inner: InnerPacket) -> WsIoResult<Self> {
-        let InnerPacket(r#type, key, data) = inner;
-        if matches!(&r#type, WsIoPacketType::Event) && key.as_deref().is_none_or(str::is_empty) {
-            return Err(WsIoError::Protocol("Event packet missing key".to_owned()));
-        }
-
-        Ok(Self { data, key, r#type })
-    }
-
-    /// `inner` must have been deserialized from `bytes`, so its payload slice can be shared instead of copied.
-    #[inline]
-    pub(self) fn from_borrowed_inner(inner: BorrowedInnerPacket<'_>, bytes: &Bytes) -> WsIoResult<Self> {
-        let BorrowedInnerPacket(r#type, key, data) = inner;
-        Self::from_inner(InnerPacket(r#type, key, data.map(|data| bytes.slice_ref(data))))
-    }
-
-    #[inline]
-    pub(self) fn to_inner_ref(&self) -> InnerPacketRef<'_> {
-        InnerPacketRef(&self.r#type, &self.key, &self.data)
-    }
-
     pub fn new_disconnect() -> Self {
         Self::new(WsIoPacketType::Disconnect, None, None)
     }
@@ -94,7 +56,7 @@ impl WsIoPacket {
 
     /// # Errors
     ///
-    /// Returns [`WsIoError::EmptyEventName`] before encoding if the name is empty.
+    /// Returns [`WsIoError::EmptyEventName`](crate::error::WsIoError::EmptyEventName) before encoding if the name is empty.
     pub fn from_event_data<D: Serialize>(
         event: &str,
         data: Option<&D>,

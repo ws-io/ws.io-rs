@@ -4,10 +4,12 @@ use std::{
     time::Duration,
 };
 
+use bytes::Bytes;
 use futures_util::{
     Sink,
     SinkExt,
 };
+use serde::Serialize;
 use tokio::{
     select,
     sync::{
@@ -30,7 +32,10 @@ use crate::{
     packet::{
         WsIoPacket,
         codecs::WsIoPacketCodec,
-        transformers::WsIoPacketTransformer,
+        transformers::{
+            PacketEncodeLimit,
+            WsIoPacketTransformer,
+        },
     },
 };
 
@@ -38,15 +43,15 @@ use crate::{
 const WRITE_BATCH_SIZE: usize = 64;
 
 const DEFAULT_BUFFER_SIZE: usize = 8 * 1024;
-const DEFAULT_MAX_INCOMING_MESSAGE_SIZE: usize = 16 * 1024 * 1024;
+pub(crate) const DEFAULT_MAX_PAYLOAD_SIZE: usize = 4 * 1024 * 1024;
 
 pub const DEFAULT_CHANNEL_CAPACITY: usize = 2048;
 
 /// Counts transformed payload bytes, before adding WebSocket frame headers.
-pub const DEFAULT_MAX_OUTGOING_MESSAGE_SIZE: usize = 2 * 1024 * 1024;
+pub const DEFAULT_MAX_OUTGOING_MESSAGE_SIZE: usize = DEFAULT_MAX_PAYLOAD_SIZE;
 
-/// Allows a burst of maximum-sized incoming messages to pipeline behind a slow handler.
-pub const DEFAULT_MAX_PENDING_EVENT_BYTES: usize = 4 * DEFAULT_MAX_INCOMING_MESSAGE_SIZE;
+/// Per-connection budget for the codec input of received events awaiting dispatch.
+pub const DEFAULT_MAX_PENDING_EVENT_BYTES: usize = 64 * 1024 * 1024;
 
 /// Write-buffer bytes reserved beyond an outgoing payload: the maximum masked frame header (14 bytes)
 /// plus room for queued control frames.
@@ -54,8 +59,8 @@ pub const OUTGOING_FRAME_OVERHEAD: usize = 14 + 256;
 
 pub fn default_websocket_config() -> WebSocketConfig {
     WebSocketConfig::default()
-        .max_frame_size(Some(8 * 1024 * 1024))
-        .max_message_size(Some(DEFAULT_MAX_INCOMING_MESSAGE_SIZE))
+        .max_frame_size(Some(DEFAULT_MAX_PAYLOAD_SIZE))
+        .max_message_size(Some(DEFAULT_MAX_PAYLOAD_SIZE))
         .max_write_buffer_size(DEFAULT_BUFFER_SIZE + DEFAULT_MAX_OUTGOING_MESSAGE_SIZE + OUTGOING_FRAME_OVERHEAD)
         .read_buffer_size(DEFAULT_BUFFER_SIZE)
         .write_buffer_size(DEFAULT_BUFFER_SIZE)
@@ -70,17 +75,81 @@ pub async fn encode_packet_to_message(
     max_outgoing_message_size: usize,
     packet: &WsIoPacket,
 ) -> WsIoResult<Message> {
-    let bytes = packet_codec.encode(packet)?;
+    let bytes = packet_codec.encode_with_limit(
+        packet,
+        packet_transformer.packet_encode_limit(max_outgoing_message_size),
+    )?;
+
+    transform_outgoing_message(packet_transformer, max_outgoing_message_size, bytes).await
+}
+
+async fn transform_outgoing_message(
+    packet_transformer: &WsIoPacketTransformer,
+    max_outgoing_message_size: usize,
+    bytes: Bytes,
+) -> WsIoResult<Message> {
     let bytes = packet_transformer.encode(bytes).await?;
-    if bytes.len() > max_outgoing_message_size {
-        return Err(WsIoError::MessageTooLarge {
-            limit: max_outgoing_message_size,
-            limit_name: "max_outgoing_message_size",
-            size: bytes.len(),
-        });
+    PacketEncodeLimit::Outgoing(max_outgoing_message_size).check(bytes.len())?;
+    Ok(Message::Binary(bytes))
+}
+
+#[doc(hidden)]
+pub async fn encode_event_to_message<D: Serialize>(
+    packet_codec: &WsIoPacketCodec,
+    packet_transformer: &WsIoPacketTransformer,
+    max_outgoing_message_size: usize,
+    event: &str,
+    data: Option<&D>,
+) -> WsIoResult<Message> {
+    if let Some(limit) = packet_transformer.packet_encode_limit(max_outgoing_message_size)
+        && let Some(bytes) = packet_codec.encode_builtin_event(event, data, limit)
+    {
+        let bytes = bytes?;
+        if matches!(limit, PacketEncodeLimit::Outgoing(_)) {
+            return Ok(Message::Binary(bytes));
+        }
+
+        return transform_outgoing_message(packet_transformer, max_outgoing_message_size, bytes).await;
     }
 
-    Ok(Message::Binary(bytes))
+    let packet = WsIoPacket::from_event_data(event, data, packet_codec)?;
+    encode_packet_to_message(packet_codec, packet_transformer, max_outgoing_message_size, &packet).await
+}
+
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct PreparedInitPacket(WsIoResult<WsIoPacket>);
+
+impl Default for PreparedInitPacket {
+    fn default() -> Self {
+        Self(Ok(WsIoPacket::new_init(None)))
+    }
+}
+
+impl PreparedInitPacket {
+    #[doc(hidden)]
+    pub fn into_packet(self) -> WsIoResult<WsIoPacket> {
+        self.0
+    }
+}
+
+#[doc(hidden)]
+pub fn prepare_init_packet<D: Serialize>(
+    packet_codec: &WsIoPacketCodec,
+    packet_transformer: &WsIoPacketTransformer,
+    max_outgoing_message_size: usize,
+    data: Option<&D>,
+) -> WsIoResult<PreparedInitPacket> {
+    let Some(data) = data else {
+        return Ok(PreparedInitPacket::default());
+    };
+
+    let data = match packet_transformer.packet_encode_limit(max_outgoing_message_size) {
+        Some(limit) => packet_codec.encode_init_payload(data, limit)?,
+        None => Ok(packet_codec.encode_data(data)?),
+    };
+
+    Ok(PreparedInitPacket(data.map(|data| WsIoPacket::new_init(Some(data)))))
 }
 
 /// Batching preserves backpressure because the next message is dequeued only after the current
@@ -271,7 +340,23 @@ pub fn validate_transport_config(
 
 #[cfg(test)]
 mod tests {
+    use std::io::Cursor;
+
     use bytes::Bytes;
+    use tungstenite::{
+        WebSocket,
+        error::CapacityError,
+        protocol::{
+            Role,
+            frame::{
+                Frame,
+                coding::{
+                    Data,
+                    OpCode,
+                },
+            },
+        },
+    };
 
     use super::*;
 
@@ -476,26 +561,143 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn outgoing_limit_is_checked_after_transforming() {
+    async fn outgoing_limit_uses_the_exact_wire_size() {
         let packet = WsIoPacket::new_event("e", Some(WsIoPacketCodec::Msgpack.encode_data(&vec![7_u8; 8]).unwrap()));
-        let mut wire = vec![0xa5];
-        wire.extend_from_slice(&WsIoPacketCodec::Msgpack.encode(&packet).unwrap());
-        let transformer = tagged_transformer(usize::MAX);
-        for limit in [wire.len() - 1, wire.len(), wire.len() + 1] {
-            let result = encode_packet_to_message(&WsIoPacketCodec::Msgpack, &transformer, limit, &packet).await;
-            if limit < wire.len() {
-                assert!(
-                    matches!(
-                        result,
-                        Err(WsIoError::MessageTooLarge {
-                            limit_name: "max_outgoing_message_size",
-                            ..
-                        })
-                    ),
-                    "{limit}"
-                );
-            } else {
-                assert_eq!(result.unwrap(), Message::Binary(Bytes::copy_from_slice(&wire)));
+        let encoded = WsIoPacketCodec::Msgpack.encode(&packet).unwrap();
+        for transformer in [WsIoPacketTransformer::default(), tagged_transformer(usize::MAX)] {
+            let wire = transformer.encode(encoded.clone()).await.unwrap();
+            for limit in [wire.len() - 1, wire.len(), wire.len() + 1] {
+                let result = encode_packet_to_message(&WsIoPacketCodec::Msgpack, &transformer, limit, &packet).await;
+                if limit < wire.len() {
+                    assert!(matches!(result, Err(WsIoError::MessageTooLarge {
+                        limit: reported_limit, limit_name: "max_outgoing_message_size", size,
+                    }) if reported_limit == limit && size == wire.len()));
+                } else {
+                    assert_eq!(result.unwrap(), Message::Binary(wire.clone()));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn prepared_init_packets_match_the_existing_wire_layout_and_size_limit() {
+        let transformer = WsIoPacketTransformer::default();
+        for codec in [
+            WsIoPacketCodec::Msgpack,
+            #[cfg(feature = "packet-codec-cbor")]
+            WsIoPacketCodec::Cbor,
+            #[cfg(feature = "packet-codec-postcard")]
+            WsIoPacketCodec::Postcard,
+        ] {
+            for data in [None, Some(&())] {
+                let packet = WsIoPacket::new_init(data.map(|data| codec.encode_data(data).unwrap()));
+                let encoded = codec.encode(&packet).unwrap();
+                let prepared = prepare_init_packet(&codec, &transformer, encoded.len(), data)
+                    .unwrap()
+                    .into_packet()
+                    .unwrap();
+
+                assert_eq!(codec.encode(&prepared).unwrap(), encoded);
+            }
+
+            let data = Bytes::from_static(&[0; 256]);
+            let packet = WsIoPacket::new_init(Some(codec.encode_data(&data).unwrap()));
+            let encoded = codec.encode(&packet).unwrap();
+            let prepared = prepare_init_packet(&codec, &transformer, encoded.len(), Some(&data))
+                .unwrap()
+                .into_packet()
+                .unwrap();
+
+            assert_eq!(codec.encode(&prepared).unwrap(), encoded);
+
+            for limit in [32, encoded.len() - 1] {
+                let rejected = prepare_init_packet(&codec, &transformer, limit, Some(&data)).unwrap();
+                assert!(matches!(
+                    rejected.into_packet(),
+                    Err(WsIoError::MessageTooLarge {
+                        limit: reported_limit, limit_name: "max_outgoing_message_size", size,
+                    }) if reported_limit == limit && size == encoded.len()
+                ));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn default_outgoing_limit_accepts_four_mib_and_rejects_one_byte_more() {
+        const LIMIT: usize = 4 * 1024 * 1024;
+
+        let codec = WsIoPacketCodec::Msgpack;
+        let transformer = WsIoPacketTransformer::default();
+        let data = Bytes::from(vec![0; LIMIT + 1]);
+        let mut packet = WsIoPacket::new_event("e", Some(data.clone()));
+        let overhead = codec.encode(&packet).unwrap().len() - data.len();
+
+        packet.data = Some(data.slice(..=LIMIT - overhead));
+        assert!(matches!(
+            encode_packet_to_message(&codec, &transformer, DEFAULT_MAX_OUTGOING_MESSAGE_SIZE, &packet).await,
+            Err(WsIoError::MessageTooLarge { limit: LIMIT, limit_name: "max_outgoing_message_size", size })
+                if size == LIMIT + 1
+        ));
+
+        packet.data = Some(data.slice(..LIMIT - overhead));
+        let message = encode_packet_to_message(&codec, &transformer, DEFAULT_MAX_OUTGOING_MESSAGE_SIZE, &packet)
+            .await
+            .unwrap();
+
+        assert_eq!(message.len(), LIMIT);
+
+        let mut writer =
+            WebSocket::from_raw_socket(Cursor::new(Vec::new()), Role::Client, Some(default_websocket_config()));
+
+        let first = Message::Binary(Bytes::from_static(b"buffered"));
+        writer.write(first.clone()).unwrap();
+        writer.send(message.clone()).unwrap();
+        let mut reader = WebSocket::from_raw_socket(
+            Cursor::new(writer.into_inner().into_inner()),
+            Role::Server,
+            Some(default_websocket_config()),
+        );
+
+        assert_eq!(reader.read().unwrap(), first);
+        assert_eq!(reader.read().unwrap(), message);
+    }
+
+    #[test]
+    fn default_incoming_limit_bounds_frames_and_fragmented_messages() {
+        const LIMIT: usize = 4 * 1024 * 1024;
+
+        let data = Bytes::from(vec![0; LIMIT + 1]);
+        for fragmented in [false, true] {
+            for size in [LIMIT, LIMIT + 1] {
+                let payload = data.slice(..size);
+                let mut wire = Vec::new();
+                if fragmented {
+                    Frame::message(payload.slice(..1), OpCode::Data(Data::Binary), false)
+                        .format(&mut wire)
+                        .unwrap();
+
+                    Frame::message(payload.slice(1..), OpCode::Data(Data::Continue), true)
+                        .format(&mut wire)
+                        .unwrap();
+                } else {
+                    Frame::message(payload.clone(), OpCode::Data(Data::Binary), true)
+                        .format(&mut wire)
+                        .unwrap();
+                }
+
+                let mut socket =
+                    WebSocket::from_raw_socket(Cursor::new(wire), Role::Client, Some(default_websocket_config()));
+
+                let message = socket.read();
+                if size == LIMIT {
+                    assert_eq!(message.unwrap(), Message::Binary(payload));
+                } else {
+                    assert!(matches!(
+                        message,
+                        Err(tungstenite::Error::Capacity(CapacityError::MessageTooLong { size: actual, max_size: LIMIT }))
+                            if actual == size
+                    ));
+                }
             }
         }
     }
@@ -525,5 +727,104 @@ mod tests {
 
         assert!(wire.len() <= 64);
         assert_eq!(transformer.decode(wire).await.unwrap(), encoded);
+    }
+
+    #[cfg(any(feature = "packet-transformer-lz4", feature = "packet-transformer-zstd"))]
+    #[tokio::test]
+    async fn typed_packets_apply_the_input_limit_before_the_outgoing_limit() {
+        let transformers: &[fn(usize) -> WsIoPacketTransformer] = &[
+            #[cfg(feature = "packet-transformer-lz4")]
+            |limit| {
+                use crate::packet::transformers::lz4::WsIoPacketLz4TransformerConfig;
+                WsIoPacketTransformer::lz4(
+                    WsIoPacketLz4TransformerConfig::default()
+                        .compression_threshold(0)
+                        .max_decompressed_size(limit),
+                )
+            },
+            #[cfg(feature = "packet-transformer-zstd")]
+            |limit| {
+                WsIoPacketTransformer::zstd(
+                    WsIoPacketZstdTransformerConfig::default()
+                        .compression_threshold(0)
+                        .max_decompressed_size(limit),
+                )
+            },
+        ];
+
+        for codec in [
+            WsIoPacketCodec::Msgpack,
+            #[cfg(feature = "packet-codec-cbor")]
+            WsIoPacketCodec::Cbor,
+            #[cfg(feature = "packet-codec-postcard")]
+            WsIoPacketCodec::Postcard,
+        ] {
+            let data = Bytes::from_static(&[0; 4_096]);
+            let packet = WsIoPacket::from_event_data("e", Some(&data), &codec).unwrap();
+            let encoded = codec.encode(&packet).unwrap();
+            for transformer in transformers {
+                let allowed = transformer(encoded.len());
+                let Message::Binary(wire) = encode_event_to_message(&codec, &allowed, 64, "e", Some(&data))
+                    .await
+                    .unwrap()
+                else {
+                    panic!("expected binary message");
+                };
+
+                assert_eq!(allowed.decode(wire.clone()).await.unwrap(), encoded);
+                let wire_limit = wire.len() - 1;
+                assert!(matches!(
+                    encode_event_to_message(&codec, &allowed, wire_limit, "e", Some(&data)).await,
+                    Err(WsIoError::MessageTooLarge { limit, limit_name: "max_outgoing_message_size", size })
+                        if limit == wire_limit && size == wire.len()
+                ));
+
+                let raw_limit = encoded.len() - 1;
+                let strict = transformer(raw_limit);
+                for rejected in [
+                    encode_event_to_message(&codec, &strict, wire_limit, "e", Some(&data)).await,
+                    encode_packet_to_message(&codec, &strict, wire_limit, &packet).await,
+                ] {
+                    assert!(matches!(
+                        rejected,
+                        Err(WsIoError::MessageTooLarge { limit, limit_name: "max_decompressed_size", size })
+                            if limit == raw_limit && size == encoded.len()
+                    ));
+                }
+
+                let init = WsIoPacket::new_init(Some(codec.encode_data(&data).unwrap()));
+                let raw = codec.encode(&init).unwrap();
+                let allowed = transformer(raw.len());
+                let prepared = prepare_init_packet(&codec, &allowed, 64, Some(&data))
+                    .unwrap()
+                    .into_packet()
+                    .unwrap();
+
+                let Message::Binary(wire) = encode_packet_to_message(&codec, &allowed, 64, &prepared).await.unwrap()
+                else {
+                    panic!("expected binary message");
+                };
+
+                assert_eq!(allowed.decode(wire).await.unwrap(), raw);
+
+                let strict = transformer(raw.len() - 1);
+                let rejected = prepare_init_packet(&codec, &strict, 64, Some(&data)).unwrap();
+                assert!(matches!(
+                    rejected.into_packet(),
+                    Err(WsIoError::MessageTooLarge { limit, limit_name: "max_decompressed_size", size })
+                        if limit == raw.len() - 1 && size == raw.len()
+                ));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn typed_events_leave_custom_transformer_validation_in_order() {
+        let codec = WsIoPacketCodec::Msgpack;
+        let strict = tagged_transformer(4);
+        assert!(matches!(
+            encode_event_to_message(&codec, &strict, 1, "e", Some(&42)).await,
+            Err(WsIoError::Transformer { source, .. }) if source.to_string() == "custom input too large"
+        ));
     }
 }

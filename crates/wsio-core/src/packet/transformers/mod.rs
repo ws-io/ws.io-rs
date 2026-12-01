@@ -37,6 +37,39 @@ enum WsIoPacketTransformerKind {
     Custom(Arc<dyn WsIoPacketCustomTransformer>),
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum PacketEncodeLimit {
+    Outgoing(usize),
+    #[cfg(any(feature = "packet-transformer-lz4", feature = "packet-transformer-zstd"))]
+    Compression(usize),
+}
+
+impl PacketEncodeLimit {
+    pub(crate) fn storage_limit(self) -> usize {
+        match self {
+            Self::Outgoing(max) => max,
+            #[cfg(any(feature = "packet-transformer-lz4", feature = "packet-transformer-zstd"))]
+            Self::Compression(max) => max.min(u32::MAX as usize),
+        }
+    }
+
+    pub(crate) fn check(self, size: usize) -> WsIoResult<()> {
+        match self {
+            Self::Outgoing(limit) if size > limit => Err(WsIoError::MessageTooLarge {
+                limit,
+                limit_name: "max_outgoing_message_size",
+                size,
+            }),
+            Self::Outgoing(_) => Ok(()),
+            #[cfg(any(feature = "packet-transformer-lz4", feature = "packet-transformer-zstd"))]
+            Self::Compression(max) => {
+                compression::check_decompressed_size(max, size)?;
+                compression::frame::check_original_length(size).map(drop)
+            },
+        }
+    }
+}
+
 /// Both peers must select the same transformation.
 ///
 /// Built-in compression and decompression run inline outside Tokio. Within Tokio, work at or above
@@ -50,6 +83,17 @@ pub struct WsIoPacketTransformer {
 }
 
 impl WsIoPacketTransformer {
+    pub(crate) fn packet_encode_limit(&self, max_outgoing: usize) -> Option<PacketEncodeLimit> {
+        match &self.kind {
+            WsIoPacketTransformerKind::Noop => Some(PacketEncodeLimit::Outgoing(max_outgoing)),
+            #[cfg(any(feature = "packet-transformer-lz4", feature = "packet-transformer-zstd"))]
+            WsIoPacketTransformerKind::Compression(transformer) => {
+                Some(PacketEncodeLimit::Compression(transformer.max_decompressed_size()))
+            },
+            WsIoPacketTransformerKind::Custom(_) => None,
+        }
+    }
+
     pub fn custom(transformer: Arc<dyn WsIoPacketCustomTransformer>) -> Self {
         Self {
             kind: WsIoPacketTransformerKind::Custom(transformer),
@@ -112,6 +156,30 @@ impl WsIoPacketTransformer {
 mod tests {
     use super::*;
     use crate::test_support::tagged_transformer;
+
+    #[cfg(any(feature = "packet-transformer-lz4", feature = "packet-transformer-zstd"))]
+    #[test]
+    fn configured_compression_limit_takes_priority_over_frame_length() {
+        let max_frame = u32::MAX as usize;
+        let configured = max_frame + 1;
+        let limit = PacketEncodeLimit::Compression(configured);
+        assert_eq!(limit.storage_limit(), max_frame);
+        assert!(limit.check(max_frame).is_ok());
+        assert!(matches!(
+            limit.check(configured),
+            Err(WsIoError::MessageTooLarge {
+                limit,
+                limit_name: "the ws.io compression frame length limit",
+                size,
+            }) if limit == max_frame && size == configured
+        ));
+
+        assert!(matches!(
+            limit.check(configured + 1),
+            Err(WsIoError::MessageTooLarge { limit, limit_name: "max_decompressed_size", size })
+                if limit == configured && size == configured + 1
+        ));
+    }
 
     #[tokio::test]
     async fn custom_transformer_round_trips_and_propagates_errors() {
@@ -178,6 +246,45 @@ mod tests {
             assert_eq!(transformer.encode(Bytes::from_static(b"data")).await.unwrap(), wire);
             assert_eq!(transformer.decode(wire).await.unwrap().as_ref(), b"data");
             assert!(transformer.encode(Bytes::from_static(b"large")).await.is_err());
+        }
+    }
+
+    #[cfg(any(feature = "packet-transformer-lz4", feature = "packet-transformer-zstd"))]
+    #[tokio::test]
+    async fn compression_defaults_bound_encoder_input_and_decoder_output() {
+        const LIMIT: usize = 4 * 1024 * 1024;
+
+        let oversized = Bytes::from(vec![0; LIMIT + 1]);
+        for (transformer, permissive) in [
+            #[cfg(feature = "packet-transformer-zstd")]
+            (
+                WsIoPacketTransformer::zstd(WsIoPacketZstdTransformerConfig::default()),
+                WsIoPacketTransformer::zstd(
+                    WsIoPacketZstdTransformerConfig::default().max_decompressed_size(LIMIT + 1),
+                ),
+            ),
+            #[cfg(feature = "packet-transformer-lz4")]
+            (
+                WsIoPacketTransformer::lz4(WsIoPacketLz4TransformerConfig::default()),
+                WsIoPacketTransformer::lz4(WsIoPacketLz4TransformerConfig::default().max_decompressed_size(LIMIT + 1)),
+            ),
+        ] {
+            let data = oversized.slice(..LIMIT);
+            let wire = transformer.encode(data.clone()).await.unwrap();
+            assert_eq!(transformer.decode(wire).await.unwrap(), data);
+
+            let wire = permissive.encode(oversized.clone()).await.unwrap();
+            assert!(wire.len() < LIMIT);
+            for result in [
+                transformer.encode(oversized.clone()).await,
+                transformer.decode(wire).await,
+            ] {
+                assert!(matches!(
+                    result,
+                    Err(WsIoError::MessageTooLarge { limit: LIMIT, limit_name: "max_decompressed_size", size })
+                        if size == LIMIT + 1
+                ));
+            }
         }
     }
 }

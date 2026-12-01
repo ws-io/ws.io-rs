@@ -43,12 +43,52 @@ use crate::error::{
     WsIoTransformerOperation,
 };
 
+macro_rules! compression_config {
+    ($name:ident { $($(#[$doc:meta])* $field:ident: $ty:ty = $default:expr,)+ }) => {
+        #[derive(Debug, Clone, Copy)]
+        #[must_use]
+        #[non_exhaustive]
+        pub struct $name {
+            $($(#[$doc])* pub $field: $ty,)+
+        }
+
+        impl Default for $name {
+            fn default() -> Self {
+                Self { $($field: $default,)+ }
+            }
+        }
+
+        impl $name {
+            $(
+                pub const fn $field(mut self, $field: $ty) -> Self {
+                    self.$field = $field;
+                    self
+                }
+            )+
+        }
+    };
+}
+
+pub(super) use compression_config;
+
+fn decode_error(error: impl Into<WsIoBoxError>) -> WsIoError {
+    WsIoError::transformer(WsIoTransformerOperation::Decode)(error)
+}
+
 // Require a meaningful reduction before shrinking an allocation retained by queued frames.
 const MIN_FRAME_CAPACITY_SAVINGS: usize = 4 * 1024;
 
 #[inline]
-fn decode_error(error: impl Into<WsIoBoxError>) -> WsIoError {
-    WsIoError::transformer(WsIoTransformerOperation::Decode)(error)
+pub(super) fn check_decompressed_size(limit: usize, size: usize) -> WsIoResult<()> {
+    if size > limit {
+        return Err(WsIoError::MessageTooLarge {
+            limit,
+            limit_name: "max_decompressed_size",
+            size,
+        });
+    }
+
+    Ok(())
 }
 
 enum WsIoPacketCompressionBackend {
@@ -83,7 +123,12 @@ impl WsIoPacketCompressionBackend {
     fn decompress(&self, payload: &[u8], original_length: usize) -> anyhow::Result<Vec<u8>> {
         match self {
             #[cfg(feature = "packet-transformer-lz4")]
-            Self::Lz4 => Ok(lz4_flex::block::decompress(payload, original_length)?),
+            Self::Lz4 => {
+                // A match-length extension byte can add at most 255 output bytes. Literals
+                // and the base match length have a lower ratio, so cap the allocation accordingly.
+                let capacity = original_length.min(payload.len().saturating_mul(255));
+                Ok(lz4_flex::block::decompress(payload, capacity)?)
+            },
             #[cfg(feature = "packet-transformer-zstd")]
             Self::Zstd(context_pool) => context_pool.decompress(payload, original_length),
         }
@@ -103,6 +148,10 @@ struct WsIoPacketCompressionState {
 pub(super) struct WsIoPacketCompressionTransformer(Arc<WsIoPacketCompressionState>);
 
 impl WsIoPacketCompressionTransformer {
+    pub(super) fn max_decompressed_size(&self) -> usize {
+        self.0.max_decompressed_size
+    }
+
     fn new(
         backend: WsIoPacketCompressionBackend,
         blocking_threshold: usize,
@@ -132,7 +181,7 @@ impl WsIoPacketCompressionTransformer {
         }
 
         let original_length = header.original_length as usize;
-        self.check_size_limit(original_length)?;
+        check_decompressed_size(self.max_decompressed_size(), original_length)?;
         bytes.advance(COMPRESSION_FRAME_HEADER_SIZE);
         if bytes.is_empty() {
             // Advancing to the end still retains the original allocation.
@@ -163,7 +212,7 @@ impl WsIoPacketCompressionTransformer {
     }
 
     pub(super) async fn encode(&self, bytes: Bytes) -> WsIoResult<Bytes> {
-        self.check_size_limit(bytes.len())?;
+        check_decompressed_size(self.max_decompressed_size(), bytes.len())?;
         let raw_header = WsIoPacketCompressionFrameHeader::new(self.0.backend.algorithm(), bytes.len())?;
         if bytes.len() < self.0.compression_threshold {
             return Ok(raw_header.encode_payload(&bytes));
@@ -187,19 +236,6 @@ impl WsIoPacketCompressionTransformer {
         })
         .await
         .map_err(WsIoError::transformer(WsIoTransformerOperation::Encode))
-    }
-
-    #[inline]
-    fn check_size_limit(&self, size: usize) -> WsIoResult<()> {
-        if size > self.0.max_decompressed_size {
-            return Err(WsIoError::MessageTooLarge {
-                limit: self.0.max_decompressed_size,
-                limit_name: "max_decompressed_size",
-                size,
-            });
-        }
-
-        Ok(())
     }
 
     async fn process(

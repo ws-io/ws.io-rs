@@ -1,51 +1,17 @@
 pub(super) mod context_pool;
 
-#[derive(Debug, Clone, Copy)]
-#[must_use]
-#[non_exhaustive]
-pub struct WsIoPacketZstdTransformerConfig {
-    /// See [`WsIoPacketTransformer`](super::WsIoPacketTransformer) for how work size is measured.
-    pub blocking_threshold: usize,
+super::compression::compression_config! {
+    WsIoPacketZstdTransformerConfig {
+        /// See [`WsIoPacketTransformer`](super::WsIoPacketTransformer) for how work size is measured.
+        blocking_threshold: usize = 64 * 1024,
 
-    /// zstd clamps out-of-range levels and treats `0` as its default level (3).
-    pub compression_level: i32,
+        /// zstd clamps out-of-range levels and treats `0` as its default level (3).
+        compression_level: i32 = 3,
 
-    pub compression_threshold: usize,
+        compression_threshold: usize = 256,
 
-    /// Also limits encoding input, which the frame caps at `u32::MAX` bytes.
-    pub max_decompressed_size: usize,
-}
-
-impl Default for WsIoPacketZstdTransformerConfig {
-    fn default() -> Self {
-        Self {
-            blocking_threshold: 64 * 1024,
-            compression_level: 3,
-            compression_threshold: 256,
-            max_decompressed_size: 16 * 1024 * 1024,
-        }
-    }
-}
-
-impl WsIoPacketZstdTransformerConfig {
-    pub const fn blocking_threshold(mut self, blocking_threshold: usize) -> Self {
-        self.blocking_threshold = blocking_threshold;
-        self
-    }
-
-    pub const fn compression_level(mut self, compression_level: i32) -> Self {
-        self.compression_level = compression_level;
-        self
-    }
-
-    pub const fn compression_threshold(mut self, compression_threshold: usize) -> Self {
-        self.compression_threshold = compression_threshold;
-        self
-    }
-
-    pub const fn max_decompressed_size(mut self, max_decompressed_size: usize) -> Self {
-        self.max_decompressed_size = max_decompressed_size;
-        self
+        /// Defaults to 4 MiB and also limits encoding input, which the frame caps at `u32::MAX` bytes.
+        max_decompressed_size: usize = crate::transport::DEFAULT_MAX_PAYLOAD_SIZE,
     }
 }
 

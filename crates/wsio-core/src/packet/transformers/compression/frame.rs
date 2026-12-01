@@ -16,6 +16,14 @@ const COMPRESSION_FRAME_VERSION: u8 = 1;
 const COMPRESSION_FRAME_VERSION_SHIFT: u8 = 5;
 pub(in super::super) const COMPRESSION_FRAME_HEADER_SIZE: usize = size_of::<u8>() + size_of::<u32>();
 
+pub(in super::super) fn check_original_length(size: usize) -> WsIoResult<u32> {
+    u32::try_from(size).map_err(|_| WsIoError::MessageTooLarge {
+        limit: u32::MAX as usize,
+        limit_name: "the ws.io compression frame length limit",
+        size,
+    })
+}
+
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum WsIoPacketCompressionAlgorithm {
@@ -36,11 +44,7 @@ impl WsIoPacketCompressionFrameHeader {
         Ok(Self {
             algorithm,
             compressed: false,
-            original_length: u32::try_from(original_length).map_err(|_| WsIoError::MessageTooLarge {
-                limit: u32::MAX as usize,
-                limit_name: "the ws.io compression frame length limit",
-                size: original_length,
-            })?,
+            original_length: check_original_length(original_length)?,
         })
     }
 
