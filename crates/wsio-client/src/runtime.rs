@@ -328,7 +328,7 @@ impl WsIoClientRuntime {
                         session_clone.close();
                         #[cfg(feature = "tracing")]
                         tracing::debug!("WebSocket read task received close frame");
-                        // The next read flushes tungstenite's Close reply.
+                        // Keep reading so tungstenite can flush its Close reply.
                         continue;
                     },
                     Err(_err) => {
@@ -847,12 +847,18 @@ mod tests {
         send_packet(&mut server, &client, &WsIoPacket::new_init(None)).await;
         recv_packet(&mut server, &client).await;
         send_packet(&mut server, &client, &WsIoPacket::new_ready()).await;
+        client.emit::<()>("before_close", None).await.unwrap();
+        assert_eq!(
+            recv_packet(&mut server, &client).await.key.as_deref(),
+            Some("before_close")
+        );
+
         timeout(TEST_TIMEOUT, server.send(Message::Close(None)))
             .await
             .unwrap()
             .unwrap();
 
-        // Well before the 60-second grace period, so the client replied instead of timing out.
+        // Keep TCP open so EOF cannot be what clears readiness.
         let reply = timeout(TEST_TIMEOUT, server.next()).await.unwrap().unwrap().unwrap();
         assert!(matches!(reply, Message::Close(_)), "{reply:?}");
         assert!(!client.is_session_ready());

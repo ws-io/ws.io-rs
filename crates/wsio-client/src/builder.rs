@@ -191,8 +191,9 @@ impl WsIoClientBuilder {
         self
     }
 
-    /// The session read task calls the handler to obtain its future. A session-managed task polls
-    /// the future until it completes or the session is cancelled. Errors are logged with `tracing` enabled.
+    /// The read task calls the handler after the session becomes ready.
+    /// [`TaskSpawner::spawn_task`](crate::core::traits::task::spawner::TaskSpawner::spawn_task)
+    /// polls the returned future in the background.
     pub fn on_session_ready<H, Fut>(mut self, handler: H) -> Self
     where
         H: Fn(Arc<WsIoClientSession>) -> Fut + Send + Sync + 'static,
