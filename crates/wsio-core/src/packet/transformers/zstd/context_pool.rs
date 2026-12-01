@@ -1,7 +1,4 @@
-use std::{
-    io::Cursor,
-    thread,
-};
+use std::io::Cursor;
 
 use zstd::{
     bulk::{
@@ -43,12 +40,12 @@ pub(in super::super) struct WsIoPacketZstdContextPool {
 
 impl WsIoPacketZstdContextPool {
     #[inline]
-    pub(in super::super) fn new(compression_level: i32) -> Self {
+    pub(in super::super) fn new(compression_level: i32, max_contexts: usize) -> Self {
         Self {
             compression_level,
             compressors: parking_lot::Mutex::default(),
             decompressors: parking_lot::Mutex::default(),
-            max_contexts: thread::available_parallelism().map_or(1, usize::from),
+            max_contexts,
         }
     }
 

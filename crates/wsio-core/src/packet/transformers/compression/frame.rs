@@ -49,16 +49,19 @@ impl WsIoPacketCompressionFrameHeader {
     }
 
     #[inline]
-    pub(in super::super) fn allocate(self, payload_capacity: usize) -> Vec<u8> {
-        // The input length fits in u32, so each backend's output bound leaves room for the header on 64-bit targets.
-        let mut output = Vec::with_capacity(COMPRESSION_FRAME_HEADER_SIZE + payload_capacity);
-        output.push(
-            (COMPRESSION_FRAME_VERSION << COMPRESSION_FRAME_VERSION_SHIFT)
-                | ((self.algorithm as u8) << COMPRESSION_ALGORITHM_SHIFT)
-                | u8::from(self.compressed),
-        );
+    pub(in super::super) fn to_bytes(self) -> [u8; COMPRESSION_FRAME_HEADER_SIZE] {
+        let descriptor = (COMPRESSION_FRAME_VERSION << COMPRESSION_FRAME_VERSION_SHIFT)
+            | ((self.algorithm as u8) << COMPRESSION_ALGORITHM_SHIFT)
+            | u8::from(self.compressed);
 
-        output.extend_from_slice(&self.original_length.to_be_bytes());
+        let [a, b, c, d] = self.original_length.to_be_bytes();
+        [descriptor, a, b, c, d]
+    }
+
+    #[inline]
+    pub(in super::super) fn allocate(self, payload_capacity: usize) -> Vec<u8> {
+        let mut output = Vec::with_capacity(COMPRESSION_FRAME_HEADER_SIZE + payload_capacity);
+        output.extend_from_slice(&self.to_bytes());
         output
     }
 

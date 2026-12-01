@@ -34,7 +34,12 @@ impl Write for BoundedPayloadWriter {
 
     #[inline]
     fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.write_parts(&[], bytes)
+        // Ciborium writes an empty continuation after each single-byte header.
+        if bytes.is_empty() {
+            Ok(())
+        } else {
+            self.write_parts(&[], bytes)
+        }
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -50,6 +55,24 @@ impl BoundedPayloadWriter {
     #[inline(always)]
     pub(super) fn write_parts(&mut self, header: &[u8], bytes: &[u8]) -> io::Result<()> {
         let len = header.len() + bytes.len();
+        let start = self.buffer.len();
+        let end = start.saturating_add(len);
+        if end <= self.writable_end {
+            let dest = self.buffer.as_mut_ptr().wrapping_add(start);
+            // SAFETY: The header fits in the reserved append and cannot alias the buffer.
+            unsafe { dest.copy_from_nonoverlapping(header.as_ptr(), header.len()) };
+            // SAFETY: The body follows the header, ends within capacity, and cannot alias the buffer.
+            unsafe {
+                dest.wrapping_add(header.len())
+                    .copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
+            }
+
+            // SAFETY: Both copies initialized the entire range from start to end.
+            unsafe { self.buffer.set_len(end) };
+
+            return Ok(());
+        }
+
         if self.writable_end == 0 {
             let start = self.counted_len;
             let end = start.saturating_add(len);
@@ -64,24 +87,6 @@ impl BoundedPayloadWriter {
                 prefix.copy_from_slice(header);
                 data.copy_from_slice(bytes);
                 self.counted_len = end;
-                return Ok(());
-            }
-        } else {
-            let start = self.buffer.len();
-            let end = start.saturating_add(len);
-            if end <= self.writable_end {
-                let dest = self.buffer.as_mut_ptr().wrapping_add(start);
-                // SAFETY: The header fits in the reserved append and cannot alias the buffer.
-                unsafe { dest.copy_from_nonoverlapping(header.as_ptr(), header.len()) };
-                // SAFETY: The body follows the header, ends within capacity, and cannot alias the buffer.
-                unsafe {
-                    dest.wrapping_add(header.len())
-                        .copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
-                }
-
-                // SAFETY: Both copies initialized the entire range from start to end.
-                unsafe { self.buffer.set_len(end) };
-
                 return Ok(());
             }
         }

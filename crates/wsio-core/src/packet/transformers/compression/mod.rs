@@ -13,10 +13,7 @@ use bytes::{
 };
 use tokio::{
     runtime::Handle,
-    sync::{
-        OwnedSemaphorePermit,
-        Semaphore,
-    },
+    sync::Semaphore,
 };
 
 pub(super) mod frame;
@@ -153,25 +150,19 @@ impl WsIoPacketCompressionTransformer {
     }
 
     fn new(
-        backend: WsIoPacketCompressionBackend,
+        backend: impl FnOnce(usize) -> WsIoPacketCompressionBackend,
         blocking_threshold: usize,
         compression_threshold: usize,
         max_decompressed_size: usize,
     ) -> Self {
+        let parallelism = thread::available_parallelism().map_or(1, usize::from);
         Self(Arc::new(WsIoPacketCompressionState {
-            backend,
-            blocking_semaphore: Arc::new(Semaphore::new(thread::available_parallelism().map_or(1, usize::from))),
+            backend: backend(parallelism),
+            blocking_semaphore: Arc::new(Semaphore::new(parallelism)),
             blocking_threshold,
             compression_threshold,
             max_decompressed_size,
         }))
-    }
-
-    async fn acquire_blocking_permit(&self) -> OwnedSemaphorePermit {
-        Arc::clone(&self.0.blocking_semaphore)
-            .acquire_owned()
-            .await
-            .expect("compression semaphore is never closed")
     }
 
     pub(super) async fn decode(&self, mut bytes: Bytes) -> WsIoResult<Bytes> {
@@ -244,7 +235,11 @@ impl WsIoPacketCompressionTransformer {
         operation: impl FnOnce(&WsIoPacketCompressionBackend) -> anyhow::Result<Bytes> + Send + 'static,
     ) -> anyhow::Result<Bytes> {
         if work_size >= self.0.blocking_threshold && Handle::try_current().is_ok() {
-            let permit = self.acquire_blocking_permit().await;
+            let permit = Arc::clone(&self.0.blocking_semaphore)
+                .acquire_owned()
+                .await
+                .expect("compression semaphore is never closed");
+
             let state = Arc::clone(&self.0);
             return tokio::task::spawn_blocking(move || {
                 let _permit = permit;
@@ -259,7 +254,7 @@ impl WsIoPacketCompressionTransformer {
     #[cfg(feature = "packet-transformer-lz4")]
     pub(super) fn lz4(config: WsIoPacketLz4TransformerConfig) -> Self {
         Self::new(
-            WsIoPacketCompressionBackend::Lz4,
+            |_| WsIoPacketCompressionBackend::Lz4,
             config.blocking_threshold,
             config.compression_threshold,
             config.max_decompressed_size,
@@ -269,7 +264,10 @@ impl WsIoPacketCompressionTransformer {
     #[cfg(feature = "packet-transformer-zstd")]
     pub(super) fn zstd(config: WsIoPacketZstdTransformerConfig) -> Self {
         Self::new(
-            WsIoPacketCompressionBackend::Zstd(WsIoPacketZstdContextPool::new(config.compression_level)),
+            |parallelism| {
+                let pool = WsIoPacketZstdContextPool::new(config.compression_level, parallelism);
+                WsIoPacketCompressionBackend::Zstd(pool)
+            },
             config.blocking_threshold,
             config.compression_threshold,
             config.max_decompressed_size,
@@ -279,8 +277,6 @@ impl WsIoPacketCompressionTransformer {
 
 #[cfg(test)]
 mod tests {
-    use std::task::Poll;
-
     use futures_util::poll;
     use tokio::{
         runtime::Builder,
@@ -416,10 +412,10 @@ mod tests {
             let encoded = transformer.encode(input.clone()).await.unwrap();
             assert!(encoded.len() < 128);
             // Occupy every blocking slot so choosing the blocking path is observable.
-            let mut permits = Vec::new();
-            while let Poll::Ready(permit) = poll!(Box::pin(transformer.acquire_blocking_permit())) {
-                permits.push(permit);
-            }
+            let slots = &transformer.0.blocking_semaphore;
+            let permits = slots
+                .try_acquire_many(slots.available_permits().try_into().unwrap())
+                .unwrap();
 
             let small = Bytes::from(vec![b'a'; 127]);
             let small_encoded = timeout(TEST_TIMEOUT, transformer.encode(small.clone()))

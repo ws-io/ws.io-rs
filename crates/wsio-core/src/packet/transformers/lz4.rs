@@ -21,8 +21,9 @@ super::compression::compression_config! {
 
 pub(super) fn compress_frame(bytes: &[u8], header: WsIoPacketCompressionFrameHeader) -> anyhow::Result<Vec<u8>> {
     let capacity = get_maximum_output_size(bytes.len());
-    let mut output = header.allocate(capacity);
-    output.resize(COMPRESSION_FRAME_HEADER_SIZE + capacity, 0);
+    // A zeroed allocation lets the allocator leave unused output pages untouched.
+    let mut output = vec![0; COMPRESSION_FRAME_HEADER_SIZE + capacity];
+    output[..COMPRESSION_FRAME_HEADER_SIZE].copy_from_slice(&header.to_bytes());
     let compressed_length = compress_into(bytes, &mut output[COMPRESSION_FRAME_HEADER_SIZE..])?;
     output.truncate(COMPRESSION_FRAME_HEADER_SIZE + compressed_length);
     Ok(output)
