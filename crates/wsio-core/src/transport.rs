@@ -370,7 +370,6 @@ mod tests {
         }
 
         let binary = |index: u8| Message::Binary(Bytes::from(vec![index]));
-        // More than one batch, so the normal path flushes more than once.
         let total = u8::try_from(WRITE_BATCH_SIZE + 2).unwrap();
         for ending in [Ending::CloseRequested, Ending::ChannelClosed, Ending::WriteFailed] {
             // A full queue must not keep the Close frame out.
@@ -476,16 +475,20 @@ mod tests {
     async fn shutdown_waits_for_the_close_handshake_within_one_deadline() {
         let shutdown_timeout = Duration::from_secs(5);
         let finished = || tokio::task::spawn(async {});
-        // Read replies after the write: the handshake completes before the deadline.
         let start = tokio::time::Instant::now();
         shutdown_websocket_stream_tasks(finished(), finished(), shutdown_timeout).await;
         assert_eq!(start.elapsed(), Duration::ZERO);
 
-        // A silent peer or a stuck writer is aborted at the shared deadline.
         for write_finishes in [false, true] {
             let (read, mut read_alive) = spawn_parked_task().await;
             let (write, mut write_alive) = if write_finishes {
-                (finished(), tokio::sync::mpsc::unbounded_channel().1)
+                let (alive_tx, alive_rx) = tokio::sync::mpsc::unbounded_channel();
+                let write = tokio::task::spawn(async move {
+                    tokio::time::sleep(shutdown_timeout / 2).await;
+                    drop(alive_tx);
+                });
+
+                (write, alive_rx)
             } else {
                 spawn_parked_task().await
             };

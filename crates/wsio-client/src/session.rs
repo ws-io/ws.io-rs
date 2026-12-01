@@ -914,22 +914,17 @@ mod tests {
                 messages.try_recv().unwrap();
             }
 
-            let watchdog = &session.handshake_timeout_task;
-
-            let watchdog_abort = watchdog.lock().as_ref().unwrap().abort_handle();
+            let watchdog_abort = session.handshake_timeout_task.lock().as_ref().unwrap().abort_handle();
             assert!(!watchdog_abort.is_finished());
             session.cleanup().await;
-            assert!(watchdog.lock().is_none());
-            // The watchdog is aborted without joining it.
-            timeout(TEST_TIMEOUT, async {
-                while !watchdog_abort.is_finished() {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .unwrap();
-
             assert_eq!(session.state.get(), SessionState::Closed);
+            drop(session);
+
+            // The watchdog holds the session's last sender until its task is dropped.
+            let start = tokio::time::Instant::now();
+            assert!(timeout(TEST_TIMEOUT, messages.recv()).await.unwrap().is_none());
+            assert_eq!(start.elapsed(), Duration::ZERO);
+            assert!(watchdog_abort.is_finished());
         }
     }
 }

@@ -351,35 +351,44 @@ mod tests {
         *,
     };
 
-    /// Codec, packet-type byte index, `[Event, "e", null]` wire bytes, and `[Event, "e", empty bytes]` wire bytes.
-    fn fixtures() -> Vec<(WsIoPacketCodec, usize, &'static [u8], &'static [u8])> {
+    struct EventWireFixtures {
+        codec: WsIoPacketCodec,
+        kind_offset: usize,
+        absent: &'static [u8],
+        empty: &'static [u8],
+    }
+
+    fn event_wire_fixtures() -> Vec<EventWireFixtures> {
         vec![
-            (
-                WsIoPacketCodec::Msgpack,
-                1,
-                &[0x93, 1, 0xa1, b'e', 0xc0],
-                &[0x93, 1, 0xa1, b'e', 0xc4, 0],
-            ),
+            EventWireFixtures {
+                codec: WsIoPacketCodec::Msgpack,
+                kind_offset: 1,
+                absent: &[0x93, 1, 0xa1, b'e', 0xc0],
+                empty: &[0x93, 1, 0xa1, b'e', 0xc4, 0],
+            },
             #[cfg(feature = "packet-codec-cbor")]
-            (
-                WsIoPacketCodec::Cbor,
-                1,
-                &[0x83, 1, 0x61, b'e', 0xf6],
-                &[0x83, 1, 0x61, b'e', 0x40],
-            ),
+            EventWireFixtures {
+                codec: WsIoPacketCodec::Cbor,
+                kind_offset: 1,
+                absent: &[0x83, 1, 0x61, b'e', 0xf6],
+                empty: &[0x83, 1, 0x61, b'e', 0x40],
+            },
             #[cfg(feature = "packet-codec-postcard")]
-            (
-                WsIoPacketCodec::Postcard,
-                0,
-                &[1, 1, 1, b'e', 0],
-                &[1, 1, 1, b'e', 1, 0],
-            ),
+            EventWireFixtures {
+                codec: WsIoPacketCodec::Postcard,
+                kind_offset: 0,
+                absent: &[1, 1, 1, b'e', 0],
+                empty: &[1, 1, 1, b'e', 1, 0],
+            },
         ]
     }
 
     #[test]
     fn wire_fixtures_distinguish_absent_and_empty_payload() {
-        for (codec, _, absent, empty) in fixtures() {
+        for EventWireFixtures {
+            codec, absent, empty, ..
+        } in event_wire_fixtures()
+        {
             for (wire, data) in [(absent, None), (empty, Some(Bytes::new()))] {
                 let packet = codec.decode(&Bytes::from_static(wire)).unwrap();
                 assert!(matches!(packet.r#type, WsIoPacketType::Event));
@@ -392,18 +401,37 @@ mod tests {
 
     #[test]
     fn builtin_limits_match_packet_size_at_length_boundaries() {
-        for (codec, _, _, _) in fixtures() {
-            for len in [0, 23, 24, 127, 128, 255, 256, 16_383, 16_384, 65_535, 65_536] {
-                let key = "e".repeat(len.max(1));
-                let data = Bytes::from(vec![42; len]);
-                for data in [None, Some(&data)] {
-                    let packet = WsIoPacket::from_event_data(&key, data, &codec).unwrap();
+        for EventWireFixtures { codec, .. } in event_wire_fixtures() {
+            for (key_len, data_lengths) in [
+                (1, &[None, Some(0), Some(31), Some(32)][..]),
+                (23, &[None, Some(23)]),
+                (24, &[None, Some(24)]),
+                (31, &[Some(253)]),
+                (32, &[Some(254)]),
+                (127, &[None, Some(127)]),
+                (128, &[None, Some(128)]),
+                (255, &[None, Some(255)]),
+                (256, &[None, Some(256), Some(65_532)]),
+                (16_383, &[None, Some(16_383)]),
+                (16_384, &[None, Some(16_384)]),
+                (65_535, &[None, Some(65_533), Some(65_535)]),
+                (65_536, &[None, Some(65_536)]),
+            ] {
+                let key = "e".repeat(key_len);
+                for &data_len in data_lengths {
+                    let data = data_len.map(|len| Bytes::from(vec![42; len]));
+                    let packet = WsIoPacket::from_event_data(&key, data.as_ref(), &codec).unwrap();
                     let expected = codec.encode(&packet).unwrap();
+                    if matches!(codec, WsIoPacketCodec::Msgpack) {
+                        let reference = rmp_serde::to_vec_named(&(&packet.r#type, &packet.key, &packet.data)).unwrap();
+                        assert_eq!(expected, reference);
+                    }
+
                     let limit = expected.len() - 1;
                     let rejected = PacketEncodeLimit::Outgoing(limit);
                     for result in [
                         codec.encode_with_limit(&packet, Some(rejected)),
-                        codec.encode_builtin_event(&key, data, rejected).unwrap(),
+                        codec.encode_builtin_event(&key, data.as_ref(), rejected).unwrap(),
                     ] {
                         assert!(matches!(
                             result,
@@ -413,13 +441,13 @@ mod tests {
                         ));
                     }
 
-                    assert_eq!(
-                        codec
-                            .encode_builtin_event(&key, data, PacketEncodeLimit::Outgoing(expected.len()))
-                            .unwrap()
-                            .unwrap(),
-                        expected
-                    );
+                    let exact = PacketEncodeLimit::Outgoing(expected.len());
+                    for result in [
+                        codec.encode_with_limit(&packet, Some(exact)),
+                        codec.encode_builtin_event(&key, data.as_ref(), exact).unwrap(),
+                    ] {
+                        assert_eq!(result.unwrap(), expected);
+                    }
                 }
             }
         }
@@ -427,7 +455,7 @@ mod tests {
 
     #[test]
     fn packets_and_typed_payload_round_trip_for_every_codec() {
-        for (codec, _, _, _) in fixtures() {
+        for EventWireFixtures { codec, .. } in event_wire_fixtures() {
             let payload = ("世界", vec![0_u32, 127, 128, u32::MAX]);
             let data = codec.encode_data(&payload).unwrap();
             assert_eq!(
@@ -439,7 +467,7 @@ mod tests {
                 WsIoPacket::new_disconnect(),
                 WsIoPacket::new_ready(),
                 WsIoPacket::new_init(Some(data.clone())),
-                WsIoPacket::new_event("世界", Some(data)),
+                WsIoPacket::new_event("世\0\u{200b}e\u{301}界", Some(data)),
             ] {
                 let decoded = codec.decode(&codec.encode(&packet).unwrap()).unwrap();
                 assert_eq!(decoded.r#type as u8, packet.r#type as u8);
@@ -447,7 +475,6 @@ mod tests {
                 assert_eq!(decoded.data, packet.data);
             }
 
-            // An independent scalar fixture, not generated by the encoder under test.
             assert_eq!(codec.encode_data(&7_u8).unwrap().as_ref(), &[7]);
             assert_eq!(codec.decode_data::<u8>(&[7]).unwrap(), 7);
         }
@@ -455,7 +482,7 @@ mod tests {
 
     #[test]
     fn decoded_payload_shares_the_input_allocation() {
-        for (codec, _, _, _) in fixtures() {
+        for EventWireFixtures { codec, .. } in event_wire_fixtures() {
             let wire = codec
                 .encode(&WsIoPacket::new_event("e", Some(Bytes::from_static(b"payload"))))
                 .unwrap();
@@ -503,7 +530,13 @@ mod tests {
 
     #[test]
     fn malformed_packets_and_every_truncated_fixture_are_rejected() {
-        for (codec, type_index, absent, empty) in fixtures() {
+        for EventWireFixtures {
+            codec,
+            kind_offset,
+            absent,
+            empty,
+        } in event_wire_fixtures()
+        {
             for fixture in [absent, empty] {
                 for end in 0..fixture.len() {
                     assert!(
@@ -514,19 +547,24 @@ mod tests {
             }
 
             assert!(codec.decode(&Bytes::from_static(&[0xff])).is_err());
-            assert!(codec.decode_data::<u64>(&[]).is_err());
-            let payload = codec.encode_data(&"payload").unwrap();
-            for end in 0..payload.len() {
-                assert!(codec.decode_data::<String>(&payload[..end]).is_err());
-            }
+            assert!(matches!(
+                codec.decode_data::<u64>(&[]),
+                Err(WsIoError::Codec {
+                    operation: WsIoCodecOperation::DecodeData,
+                    ..
+                })
+            ));
 
             for key in [None, Some("")] {
                 let invalid = WsIoPacket::new(WsIoPacketType::Event, key, None);
-                assert!(codec.decode(&codec.encode(&invalid).unwrap()).is_err());
+                assert!(matches!(
+                    codec.decode(&codec.encode(&invalid).unwrap()),
+                    Err(WsIoError::Protocol(_))
+                ));
             }
 
             let mut invalid_type = absent.to_vec();
-            invalid_type[type_index] = 7;
+            invalid_type[kind_offset] = 7;
             assert!(codec.decode(&invalid_type.into()).is_err());
         }
     }

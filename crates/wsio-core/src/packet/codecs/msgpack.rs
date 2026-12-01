@@ -151,52 +151,7 @@ mod tests {
     use crate::packet::codecs::WsIoPacketCodec;
 
     #[test]
-    fn typed_events_match_packet_encoding_and_report_exact_limits() {
-        let codec = WsIoPacketCodec::Msgpack;
-        for (key_len, data_len) in [
-            (1, None),
-            (1, Some(0)),
-            (1, Some(31)),
-            (1, Some(32)),
-            (31, Some(253)),
-            (32, Some(254)),
-            (255, Some(255)),
-            (256, Some(65_532)),
-            (65_535, Some(65_533)),
-            (65_536, Some(65_536)),
-        ] {
-            let event = "e".repeat(key_len);
-            let data = data_len.map(|len| Bytes::from(vec![7; len]));
-            let packet = WsIoPacket::from_event_data(&event, data.as_ref(), &codec).unwrap();
-            let expected = rmp_serde::to_vec_named(&(&packet.r#type, &packet.key, &packet.data)).unwrap();
-            let limit = expected.len() - 1;
-            let encoders = [
-                encode_msgpack_event(&event, data.as_ref(), PacketEncodeLimit::Outgoing(limit)),
-                codec.encode_with_limit(&packet, Some(PacketEncodeLimit::Outgoing(limit))),
-            ];
-
-            for result in encoders {
-                assert!(matches!(
-                    result,
-                    Err(WsIoError::MessageTooLarge {
-                        limit: reported_limit, limit_name: "max_outgoing_message_size", size,
-                    }) if reported_limit == limit && size == expected.len()
-                ));
-            }
-
-            for wire in [
-                encode_msgpack_event(&event, data.as_ref(), PacketEncodeLimit::Outgoing(expected.len())).unwrap(),
-                codec
-                    .encode_with_limit(&packet, Some(PacketEncodeLimit::Outgoing(expected.len())))
-                    .unwrap(),
-            ] {
-                assert_eq!(wire, expected);
-            }
-        }
-    }
-
-    #[test]
-    fn named_structs_enum_variants_and_extensions_match_rmp_serde() {
+    fn bounded_payloads_match_rmp_serde_for_scalars_and_compounds() {
         #[derive(Serialize)]
         #[serde(rename = "_ExtStruct")]
         struct Extension((i8, Bytes));
@@ -212,7 +167,7 @@ mod tests {
             Named { amount: i128, active: bool },
         }
 
-        let payload = [
+        let variants = [
             Value::Unit,
             Value::Extension(Extension((-7, Bytes::from_static(b"tag")))),
             Value::Pair('茶', Some(Coordinates(i64::MIN, u128::MAX))),
@@ -223,6 +178,21 @@ mod tests {
             },
         ];
 
+        let signed = [i64::MIN, -33, -32, -1, 0, 127, 128, i64::MAX];
+        let unsigned = [
+            0,
+            127,
+            128,
+            255,
+            256,
+            65_535,
+            65_536,
+            u64::from(u32::MAX),
+            u64::from(u32::MAX) + 1,
+            u64::MAX,
+        ];
+
+        let payload = (variants, signed, unsigned);
         let codec = WsIoPacketCodec::Msgpack;
         let packet = WsIoPacket::from_event_data("e", Some(&payload), &codec).unwrap();
         let expected = codec.encode(&packet).unwrap();

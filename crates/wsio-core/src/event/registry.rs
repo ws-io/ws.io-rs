@@ -456,7 +456,7 @@ mod tests {
 
     #[tokio::test]
     async fn string_handlers_accept_utf8_and_preserve_decoder_errors() {
-        let text = "配送予定🍵 café".repeat(100);
+        let text = "cafe\u{301}\0配送\u{200d}🍵".repeat(100);
         let registry = WsIoEventRegistry::new();
         registry.on("e", async |seen: Arc<parking_lot::Mutex<Vec<Arc<String>>>>, data| {
             seen.lock().push(data);
@@ -476,16 +476,30 @@ mod tests {
                     .unwrap();
             }
 
-            assert_eq!(*seen.lock(), vec![Arc::new(text.clone()); 2]);
             let mut invalid = wire.to_vec();
             *invalid.last_mut().unwrap() = 0xff;
-            let expected_error = codec.decode_data::<String>(&invalid).unwrap_err();
-            let error = registry
-                .dispatch_event_packet(seen, "e", codec, Some(invalid.into()), &cancel)
-                .await
-                .unwrap_err();
+            for bytes in [Bytes::from(invalid), wire.slice(..wire.len() - 1)] {
+                let expected = codec.decode_data::<String>(&bytes).unwrap_err();
+                let error = registry
+                    .dispatch_event_packet(Arc::clone(&seen), "e", codec, Some(bytes), &cancel)
+                    .await
+                    .unwrap_err();
 
-            assert_eq!(error.to_string(), expected_error.to_string());
+                assert!(matches!(
+                    error,
+                    WsIoError::Codec {
+                        operation: WsIoCodecOperation::DecodeData,
+                        ..
+                    }
+                ));
+
+                assert_eq!(
+                    error.source().unwrap().to_string(),
+                    expected.source().unwrap().to_string()
+                );
+            }
+
+            assert_eq!(*seen.lock(), vec![Arc::new(text.clone()); 2]);
         }
     }
 

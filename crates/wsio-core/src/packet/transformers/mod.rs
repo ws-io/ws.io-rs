@@ -227,25 +227,33 @@ mod tests {
             (
                 WsIoPacketTransformer::zstd(
                     WsIoPacketZstdTransformerConfig::default()
-                        .compression_threshold(usize::MAX)
-                        .max_decompressed_size(4),
+                        .compression_threshold(0)
+                        .max_decompressed_size(128),
                 ),
-                0x22,
+                0x23,
             ),
             #[cfg(feature = "packet-transformer-lz4")]
             (
                 WsIoPacketTransformer::lz4(
                     WsIoPacketLz4TransformerConfig::default()
-                        .compression_threshold(usize::MAX)
-                        .max_decompressed_size(4),
+                        .compression_threshold(0)
+                        .max_decompressed_size(128),
                 ),
-                0x24,
+                0x25,
             ),
         ] {
-            let wire = Bytes::from(vec![descriptor, 0, 0, 0, 4, b'd', b'a', b't', b'a']);
-            assert_eq!(transformer.encode(Bytes::from_static(b"data")).await.unwrap(), wire);
-            assert_eq!(transformer.decode(wire).await.unwrap().as_ref(), b"data");
-            assert!(transformer.encode(Bytes::from_static(b"large")).await.is_err());
+            let input = Bytes::from_static(&[b'a'; 128]);
+            let wire = transformer.encode(input.clone()).await.unwrap();
+            assert_eq!(wire[0], descriptor);
+            assert_eq!(transformer.decode(wire).await.unwrap(), input);
+            assert!(matches!(
+                transformer.encode(Bytes::from_static(&[b'a'; 129])).await,
+                Err(WsIoError::MessageTooLarge {
+                    limit: 128,
+                    limit_name: "max_decompressed_size",
+                    size: 129
+                })
+            ));
         }
     }
 

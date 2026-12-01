@@ -293,7 +293,6 @@ mod tests {
     #[tokio::test]
     async fn wire_layout_threshold_and_raw_fallback_are_exact() {
         for blocking_threshold in [0, usize::MAX] {
-            // Transformer, raw descriptor, and an independent reference compressor.
             let backends = [
                 #[cfg(feature = "packet-transformer-lz4")]
                 (

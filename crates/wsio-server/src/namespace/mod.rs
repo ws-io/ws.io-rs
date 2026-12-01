@@ -618,6 +618,13 @@ mod tests {
                 }
             }
         }
+
+        let namespace = server.new_namespace_builder("/test").register().unwrap();
+        for invalid in ["/test/.", "/test//.", "./test", "/test/../test", "/%74est", "/test\0"] {
+            assert!(server.of(invalid).is_none(), "{invalid:?}");
+            server.remove_namespace(invalid).await;
+            assert!(Arc::ptr_eq(&namespace, &server.of("/test").unwrap()), "{invalid:?}");
+        }
     }
 
     #[tokio::test]

@@ -1305,7 +1305,6 @@ mod tests {
         timeout(TEST_TIMEOUT, connection.cleanup()).await.unwrap();
         assert!(connection.cancel_token.is_cancelled());
 
-        // Cleanup is idempotent: the close hook must not run twice.
         connection.cleanup().await;
         assert_eq!(closes.load(Ordering::SeqCst), 1);
         assert_eq!(connection.server().unwrap().connection_count(), 0);
@@ -1517,7 +1516,7 @@ mod tests {
         connection.cleanup().await;
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn cleanup_aborts_pending_init_response_watchdog() {
         let (_server, connection, mut messages) = new_connection(|builder| builder);
         connection.init().await.unwrap();
@@ -1526,15 +1525,12 @@ mod tests {
 
         assert!(!watchdog.is_finished());
         connection.cleanup().await;
-        assert!(connection.init_timeout_task.lock().is_none());
-        timeout(TEST_TIMEOUT, async {
-            while !watchdog.is_finished() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-
         assert_eq!(connection.state.get(), ConnectionState::Closed);
+        drop(connection);
+
+        let start = tokio::time::Instant::now();
+        assert!(timeout(TEST_TIMEOUT, messages.recv()).await.unwrap().is_none());
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        assert!(watchdog.is_finished());
     }
 }

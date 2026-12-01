@@ -55,7 +55,7 @@ mod tests {
     #[test]
     fn path_resolution_rejects_unsupported_characters_and_dot_segments() {
         for path in [
-            "/世界", "/a b", "/a%2Fb", "/a\\b", "/a+b", "/.", "/a/..", "/a/./b", "/a\tb", "/a\nb",
+            "/世界", "/a b", "/a%2Fb", "/a\\b", "/a+b", "/.", "/a/..", "/a/./b", "/a\tb", "/a\nb", "/a\0b",
         ] {
             assert!(
                 matches!(resolve_path(path), Err(WsIoError::InvalidConfig { .. })),

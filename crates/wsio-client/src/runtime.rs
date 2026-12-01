@@ -476,9 +476,12 @@ mod tests {
         SinkExt,
         poll,
     };
-    use tokio::net::{
-        TcpListener,
-        TcpStream,
+    use tokio::{
+        io::AsyncReadExt,
+        net::{
+            TcpListener,
+            TcpStream,
+        },
     };
     use tokio_tungstenite::WebSocketStream;
 
@@ -602,6 +605,51 @@ mod tests {
         timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
         drop(accept(&listener).await);
         timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn disconnect_drops_a_running_request_modifier() {
+        let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel();
+        let client = new_client(|builder| {
+            builder.request_modifier(move |_| {
+                let started_tx = started_tx.clone();
+                async move {
+                    let (_alive, dropped) = tokio::sync::oneshot::channel::<()>();
+                    started_tx.send(dropped).unwrap();
+                    pending().await
+                }
+            })
+        });
+
+        timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
+        let dropped = timeout(TEST_TIMEOUT, started_rx.recv()).await.unwrap().unwrap();
+        timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
+        assert!(timeout(TEST_TIMEOUT, dropped).await.unwrap().is_err());
+    }
+
+    #[tokio::test]
+    async fn disconnect_closes_the_socket_during_an_unbounded_upgrade() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let client = WsIoClient::builder(format!("ws://{address}/test"))
+            .unwrap()
+            .connect_timeout(None)
+            .build()
+            .unwrap();
+
+        timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
+        let (mut socket, _) = timeout(TEST_TIMEOUT, listener.accept()).await.unwrap().unwrap();
+        let mut request_start = [0];
+        timeout(TEST_TIMEOUT, socket.read_exact(&mut request_start))
+            .await
+            .unwrap()
+            .unwrap();
+
+        timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
+        timeout(TEST_TIMEOUT, socket.read_to_end(&mut Vec::new()))
+            .await
+            .unwrap()
+            .unwrap();
     }
 
     #[tokio::test]
