@@ -6,7 +6,7 @@
 [![codecov][codecov-src]][codecov-href]
 [![License][license-src]][license-href]
 
-Shared packets, codecs, transformers, and errors for ws.io, re-exported as `wsio_server::core` and `wsio_client::core`.
+Shared packets, codecs, transformers, and errors for the ws.io server and client, re-exported as `wsio_server::core` and `wsio_client::core`.
 
 - [✨ Release Notes](./CHANGELOG.md)
 

@@ -6,7 +6,7 @@
 [![codecov][codecov-src]][codecov-href]
 [![License][license-src]][license-href]
 
-Event-based WebSocket client for ws.io with automatic reconnection and buffered emits.
+Event-based WebSocket client for ws.io with automatic reconnection, buffered emits, and optional TLS.
 
 - [✨ Release Notes](./CHANGELOG.md)
 

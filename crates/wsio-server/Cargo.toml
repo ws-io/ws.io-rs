@@ -4,15 +4,27 @@ version = "1.0.1"
 edition.workspace = true
 rust-version.workspace = true
 
-description = "Event-based WebSocket server for ws.io with namespaces, rooms, and broadcasting, mounted as a Tower layer or Hyper service."
+description = "Event-based WebSocket server for ws.io with namespaces, rooms, and broadcasting, mounted as a Tower layer or a Hyper service."
 # documentation = "https://docs.rs/crate-name"
 # homepage.workspace = true
 license.workspace = true
 readme = "./README.md"
 repository.workspace = true
 
-categories.workspace = true
-keywords.workspace = true
+categories = [
+  "asynchronous",
+  "network-programming",
+  "web-programming::http-server",
+  "web-programming::websocket",
+]
+
+keywords = [
+  "websocket",
+  "realtime",
+  "rooms",
+  "tower",
+  "axum",
+]
 
 include = [
   "/LICENSE*",

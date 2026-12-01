@@ -1,1 +1,1 @@
-//! Reserved for ws.io adapter integrations.
+//! Reserved for future ws.io adapter integrations.

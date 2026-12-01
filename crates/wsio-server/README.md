@@ -6,7 +6,7 @@
 [![codecov][codecov-src]][codecov-href]
 [![License][license-src]][license-href]
 
-Event-based WebSocket server for ws.io with namespaces, rooms, and broadcasting, mounted as a Tower layer (Axum) or a Hyper service.
+Event-based WebSocket server for ws.io with namespaces, rooms, and broadcasting, mounted as a Tower layer or a Hyper service.
 
 - [✨ Release Notes](./CHANGELOG.md)
 

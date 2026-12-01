@@ -14,17 +14,13 @@ repository = "https://github.com/ws-io/ws.io-rs"
 
 categories = [
   "asynchronous",
-  "concurrency",
   "network-programming",
   "web-programming::websocket",
 ]
 
 keywords = [
-  "messaging",
-  "network",
-  "realtime",
   "websocket",
-  "ws",
+  "realtime",
 ]
 
 # Optional cargo/tool metadata.

@@ -11,8 +11,19 @@ license.workspace = true
 readme = "./README.md"
 repository.workspace = true
 
-categories.workspace = true
-keywords.workspace = true
+categories = [
+  "encoding",
+  "network-programming",
+  "web-programming::websocket",
+]
+
+keywords = [
+  "websocket",
+  "protocol",
+  "codec",
+  "msgpack",
+  "compression",
+]
 
 include = [
   "/LICENSE*",

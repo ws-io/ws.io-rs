@@ -5,9 +5,9 @@ Event-based WebSocket server and client inspired by Socket.IO, with namespaces, 
 | Crate | Description |
 | --- | --- |
 | [`wsio-server`](./crates/wsio-server) | Server with namespaces, rooms, and broadcasting; mounts as a Tower layer (Axum) or a Hyper service |
-| [`wsio-client`](./crates/wsio-client) | Client with automatic reconnection and buffered emits |
+| [`wsio-client`](./crates/wsio-client) | Client with automatic reconnection, buffered emits, and optional TLS |
 | [`wsio-core`](./crates/wsio-core) | Shared packets, codecs, transformers, and errors; re-exported as `wsio_server::core` / `wsio_client::core` |
-| [`wsio-adapter`](./crates/wsio-adapter) | Reserved for adapter integrations |
+| [`wsio-adapter`](./crates/wsio-adapter) | Reserved for future adapter integrations |
 
 ## Links
 

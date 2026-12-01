@@ -4,15 +4,26 @@ version = "1.0.1"
 edition.workspace = true
 rust-version.workspace = true
 
-description = "Event-based WebSocket client for ws.io with automatic reconnection and buffered emits."
+description = "Event-based WebSocket client for ws.io with automatic reconnection, buffered emits, and optional TLS."
 # documentation = "https://docs.rs/crate-name"
 # homepage.workspace = true
 license.workspace = true
 readme = "./README.md"
 repository.workspace = true
 
-categories.workspace = true
-keywords.workspace = true
+categories = [
+  "asynchronous",
+  "network-programming",
+  "web-programming::websocket",
+]
+
+keywords = [
+  "websocket",
+  "client",
+  "realtime",
+  "reconnect",
+  "tokio",
+]
 
 include = [
   "/LICENSE*",
