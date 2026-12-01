@@ -1,5 +1,38 @@
 # Changelog
 
+## 2.0.0 - 2026-12-01T07:49:37Z
+
+[compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-core-v1.0.1...wsio-core-v2.0.0)
+
+### ✅ Tests
+
+- *(core)* cover handler ID removal before and after wraparound ([394ee85](https://github.com/ws-io/ws.io-rs/commit/394ee8520683b5ebf841afe7867fa3f9132a03db))
+- strengthen codec boundaries and connection lifecycle coverage ([0bcddce](https://github.com/ws-io/ws.io-rs/commit/0bcddcea10d2bd41ddf9b9ab9377aa5d0bf9cb0b))
+
+### 💅 Refactors
+
+- *(core)* clarify compression framing and size limits ([2c2a682](https://github.com/ws-io/ws.io-rs/commit/2c2a682315a8be0e5997ae74e0ce1e79db895341))
+- clarify transport and lifecycle contracts ([fd51a36](https://github.com/ws-io/ws.io-rs/commit/fd51a36c544e8695179f3a1416f5295a174e1706))
+
+### 📖 Documentation
+
+- align crate descriptions, categories, and keywords ([3f4db27](https://github.com/ws-io/ws.io-rs/commit/3f4db277664dc674c65b7fdf09cc6b1c3730f661))
+
+### 🔥 Performance
+
+- *(transport)* default Zstd compression to level 1 ([0a95495](https://github.com/ws-io/ws.io-rs/commit/0a95495e4b69ec98d77f098dec6a14bfce5d27cd))
+- *(core)* trim work in bounded payload writes and compression framing ([cf32feb](https://github.com/ws-io/ws.io-rs/commit/cf32feba0e9944e8be5d56cb42a377a3a8f594ac))
+- *(core)* binary-search handler removal in large event lists ([918c844](https://github.com/ws-io/ws.io-rs/commit/918c8449516d29a1e253a9e1df71a25df7bc4d97))
+- *(core)* reduce allocations when dispatching typed events ([6f899dd](https://github.com/ws-io/ws.io-rs/commit/6f899dd9138f7cb745d45c34cfcaad2e7f78fc5a))
+
+### 🚀 Enhancements
+
+- *(transport)* [**breaking**] bound packet encoding and align default limits at 4 MiB ([63d4b2a](https://github.com/ws-io/ws.io-rs/commit/63d4b2a7d4bdef1a0eba385bcdafbaf3a34ee860))
+
+### 🩹 Fixes
+
+- *(core)* release lifecycle waiters when operations stop ([86d8c6d](https://github.com/ws-io/ws.io-rs/commit/86d8c6dcaf062528b8c2aff2cffc6768a3c9eb26))
+
 ## 1.0.1 - 2026-11-30T15:52:05Z
 
 [compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-core-v1.0.0...wsio-core-v1.0.1)

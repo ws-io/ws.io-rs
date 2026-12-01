@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.0.2 - 2026-12-01T07:49:37Z
+
+[compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-server-v1.0.1...wsio-server-v1.0.2)
+
+### ✅ Tests
+
+- strengthen codec boundaries and connection lifecycle coverage ([0bcddce](https://github.com/ws-io/ws.io-rs/commit/0bcddcea10d2bd41ddf9b9ab9377aa5d0bf9cb0b))
+
+### 💅 Refactors
+
+- clarify transport and lifecycle contracts ([fd51a36](https://github.com/ws-io/ws.io-rs/commit/fd51a36c544e8695179f3a1416f5295a174e1706))
+
+### 📖 Documentation
+
+- align crate descriptions, categories, and keywords ([3f4db27](https://github.com/ws-io/ws.io-rs/commit/3f4db277664dc674c65b7fdf09cc6b1c3730f661))
+
+### 🔥 Performance
+
+- *(runtime)* allocate incoming event queues on demand ([805ded5](https://github.com/ws-io/ws.io-rs/commit/805ded5006877eda4e7fe4420ee82e77e9739cdc))
+
+### 🩹 Fixes
+
+- *(server)* reject WebSocket upgrades after shutdown ([591f226](https://github.com/ws-io/ws.io-rs/commit/591f226e413cce6b580a5adc2298c7928c773450))
+
 ## 1.0.1 - 2026-11-30T15:52:05Z
 
 [compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-server-v1.0.0...wsio-server-v1.0.1)

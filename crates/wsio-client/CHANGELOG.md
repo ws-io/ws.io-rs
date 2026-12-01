@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.0.2 - 2026-12-01T07:49:37Z
+
+[compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-client-v1.0.1...wsio-client-v1.0.2)
+
+### ✅ Tests
+
+- *(client)* verify event delivery before and after server close ([2861e96](https://github.com/ws-io/ws.io-rs/commit/2861e96da8c8c206d0ad72547cc83e1d49c1a05c))
+- strengthen codec boundaries and connection lifecycle coverage ([0bcddce](https://github.com/ws-io/ws.io-rs/commit/0bcddcea10d2bd41ddf9b9ab9377aa5d0bf9cb0b))
+
+### 💅 Refactors
+
+- clarify transport and lifecycle contracts ([fd51a36](https://github.com/ws-io/ws.io-rs/commit/fd51a36c544e8695179f3a1416f5295a174e1706))
+
+### 📖 Documentation
+
+- align crate descriptions, categories, and keywords ([3f4db27](https://github.com/ws-io/ws.io-rs/commit/3f4db277664dc674c65b7fdf09cc6b1c3730f661))
+- *(client)* clarify where the session ready handler runs ([652945c](https://github.com/ws-io/ws.io-rs/commit/652945cfca76f7bf4795b9f1cb0b8a668e8bd89d))
+- document transport tuning and rustls provider setup ([82bddfd](https://github.com/ws-io/ws.io-rs/commit/82bddfda6d1ddb432c7bf795050c9604bb194949))
+
+### 🔥 Performance
+
+- *(runtime)* allocate incoming event queues on demand ([805ded5](https://github.com/ws-io/ws.io-rs/commit/805ded5006877eda4e7fe4420ee82e77e9739cdc))
+
+### 🩹 Fixes
+
+- *(client)* keep events queued for reconnect after a server Close frame ([a62a9a6](https://github.com/ws-io/ws.io-rs/commit/a62a9a6993ad3f111e738ccaddf17538a49d60e9))
+
 ## 1.0.1 - 2026-11-30T15:52:05Z
 
 [compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-client-v1.0.0...wsio-client-v1.0.1)
