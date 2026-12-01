@@ -12,9 +12,6 @@ rust-version = "1.99"
 license = "MIT"
 repository = ""
 
-categories = []
-keywords = []
-
 # Optional cargo/tool metadata.
 # [package.metadata]
 
