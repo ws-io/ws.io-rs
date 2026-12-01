@@ -69,11 +69,14 @@ impl<C> FmtDebug for EventEntry<C> {
     }
 }
 
-#[derive(Debug)]
+#[derive(derive_more::Debug)]
 struct RegistryState<C> {
     closed: bool,
     entries: HashMap<Box<str>, EventEntry<C>>,
     next_handler_id: u32,
+    // Before the first wrap, insertion order is also ID order for every event.
+    #[debug(skip)]
+    ids_wrapped: bool,
 }
 
 /// Removed handlers are dropped after the lock is released, so a captured value whose `Drop`
@@ -97,6 +100,7 @@ impl<C: Send + Sync + 'static> WsIoEventRegistry<C> {
                 closed: false,
                 entries: HashMap::default(),
                 next_handler_id: 0,
+                ids_wrapped: false,
             }),
         }
     }
@@ -248,11 +252,19 @@ impl<C: Send + Sync + 'static> WsIoEventRegistry<C> {
     pub fn off_by_handler_id(&self, event: impl AsRef<str>, handler_id: u32) {
         let event = event.as_ref();
         let mut state = self.state.write();
+        let ids_wrapped = state.ids_wrapped;
         let Some(event_entry) = state.entries.get_mut(event) else {
             return;
         };
 
-        let Some(index) = event_entry.handlers.iter().position(|(id, _)| *id == handler_id) else {
+        let handlers = &event_entry.handlers;
+        let index = if handlers.len() >= 32 && !ids_wrapped {
+            handlers.binary_search_by_key(&handler_id, |(id, _)| *id).ok()
+        } else {
+            handlers.iter().position(|(id, _)| *id == handler_id)
+        };
+
+        let Some(index) = index else {
             return;
         };
 
@@ -331,6 +343,7 @@ impl<C: Send + Sync + 'static> WsIoEventRegistry<C> {
         let mut state = self.state.write();
         let handler_id = state.next_handler_id;
         state.next_handler_id = handler_id.wrapping_add(1);
+        state.ids_wrapped |= state.next_handler_id == 0;
         if state.closed {
             drop(state);
             drop(handler);
@@ -568,6 +581,37 @@ mod tests {
         let id = registry.on("other", async |_, _: Arc<()>| Ok(()));
         registry.off_by_handler_id("other", id);
         registry.on("other", async |_, _: Arc<String>| Ok(()));
+    }
+
+    #[test]
+    fn removing_a_reused_handler_id_drops_the_oldest_registration() {
+        let registry = WsIoEventRegistry::<()>::new();
+        let register = || {
+            let capture = Arc::new(());
+            let weak = Arc::downgrade(&capture);
+            let id = registry.on("e", move |_, _: Arc<()>| {
+                let _ = &capture;
+                std::future::ready(Ok(()))
+            });
+
+            (id, weak)
+        };
+
+        let (first, original) = register();
+        // Advance past registrations on unrelated events without allocating billions of callbacks.
+        registry.state.write().next_handler_id = u32::MAX - 63;
+        for _ in 0..64 {
+            register();
+        }
+
+        let (reused, newer) = register();
+        let (next, last) = register();
+        assert_eq!(first, reused);
+        registry.off_by_handler_id("e", next);
+        assert!(last.upgrade().is_none());
+        registry.off_by_handler_id("e", reused);
+        assert!(original.upgrade().is_none());
+        assert!(newer.upgrade().is_some());
     }
 
     #[tokio::test]
