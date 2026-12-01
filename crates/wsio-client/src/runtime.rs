@@ -324,10 +324,11 @@ impl WsIoClientRuntime {
                         .await
                         .is_err(),
                     Ok(Message::Text(_)) => true,
-                    // The next read flushes tungstenite's Close reply.
                     Ok(Message::Close(_)) => {
+                        session_clone.close();
                         #[cfg(feature = "tracing")]
                         tracing::debug!("WebSocket read task received close frame");
+                        // The next read flushes tungstenite's Close reply.
                         continue;
                     },
                     Err(_err) => {
@@ -831,18 +832,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn server_initiated_close_gets_a_close_reply() {
+    async fn server_initiated_close_replies_and_queues_events_for_reconnect() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let client = WsIoClient::builder(format!("ws://{address}/test"))
             .unwrap()
             .disconnect_timeout(Duration::from_secs(60))
-            .reconnect_delay(Duration::from_secs(60))
+            .reconnect_delay(Duration::ZERO)
             .build()
             .unwrap();
 
         timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
         let mut server = accept(&listener).await;
+        send_packet(&mut server, &client, &WsIoPacket::new_init(None)).await;
+        recv_packet(&mut server, &client).await;
+        send_packet(&mut server, &client, &WsIoPacket::new_ready()).await;
         timeout(TEST_TIMEOUT, server.send(Message::Close(None)))
             .await
             .unwrap()
@@ -851,7 +855,22 @@ mod tests {
         // Well before the 60-second grace period, so the client replied instead of timing out.
         let reply = timeout(TEST_TIMEOUT, server.next()).await.unwrap().unwrap().unwrap();
         assert!(matches!(reply, Message::Close(_)), "{reply:?}");
+        assert!(!client.is_session_ready());
+        timeout(TEST_TIMEOUT, client.emit::<()>("after_close", None))
+            .await
+            .unwrap()
+            .unwrap();
         drop(server);
+
+        let mut replacement = accept(&listener).await;
+        send_packet(&mut replacement, &client, &WsIoPacket::new_init(None)).await;
+        recv_packet(&mut replacement, &client).await;
+        send_packet(&mut replacement, &client, &WsIoPacket::new_ready()).await;
+        assert_eq!(
+            recv_packet(&mut replacement, &client).await.key.as_deref(),
+            Some("after_close")
+        );
+        drop(replacement);
         drop(listener);
         timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
     }
