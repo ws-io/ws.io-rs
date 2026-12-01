@@ -97,7 +97,7 @@ run_check() {
     local output
     local status=0
 
-    output="$("$@" 2>&1)" || status=$?
+    output="$(CARGO_TERM_COLOR=never "$@" 2>&1)" || status=$?
     if [[ -n "${output}" ]]; then
         printf '%s\n' "${output}" >&2
     fi
@@ -133,7 +133,7 @@ unused_imports() (
     local -a target_args
 
     setup_target "$1" || return
-    output="$(cargo check "${target_args[@]}" --all-features --all-targets --message-format=short --quiet 2>&1)" || {
+    output="$(CARGO_TERM_COLOR=never cargo check "${target_args[@]}" --all-features --all-targets --message-format=short --quiet 2>&1)" || {
         printf '%s\n' "${output}" >&2
         return 1
     }

@@ -44,7 +44,7 @@ def version_key(version):
     return tuple(int(part) for part in version.split("+")[0].split("."))
 
 def fetch(url):
-    request = urllib.request.Request(url, headers={"User-Agent": "ws.io-rs dependency updater (https://github.com/ws-io/ws.io-rs)"})
+    request = urllib.request.Request(url, headers={"User-Agent": "upgrade-dependencies.sh (https://github.com/kiki-kanri)"})
     return urllib.request.urlopen(request, timeout=30)
 
 def registry_versions(name, summary):
