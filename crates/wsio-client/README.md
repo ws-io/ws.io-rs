@@ -32,6 +32,9 @@ No features are enabled by default.
 | `tls-rustls-webpki` | `wss://` with rustls and webpki root certificates |
 | `tracing` | `tracing` instrumentation |
 
+For rustls, enable a crypto provider in the application. When several providers are enabled,
+install the chosen process default before the first `wss://` connection.
+
 ## License
 
 [MIT License](./LICENSE)
