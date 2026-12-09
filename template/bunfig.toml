@@ -1,0 +1,14 @@
+telemetry = false
+
+[install]
+auto = "disable"
+hoist = false
+linker = "isolated"
+minimumReleaseAge = 86400
+minimumReleaseAgeExcludes = [
+  "@types/bun",
+  "bun-types",
+
+  "@kikiutils/eslint-config", # TODO: remove it
+  "@kikiutils/shared", # TODO: remove it
+]
