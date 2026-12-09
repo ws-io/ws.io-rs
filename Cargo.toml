@@ -13,7 +13,7 @@ license = "MIT"
 repository = ""
 
 # Optional cargo/tool metadata.
-# [package.metadata]
+# [workspace.metadata]
 
 
 # =============================================================================
@@ -117,12 +117,6 @@ missing_crate_level_docs = "allow"
 debug = "line-tables-only"
 strip = "none"
 
-# [profile.dev]
-# opt-level = 0
-# debug = true
-# incremental = true
-# overflow-checks = true
-
 [profile.release]
 codegen-units = 1
 debug = false
@@ -143,14 +137,6 @@ strip = "symbols"
 # [profile.release-small]
 # inherits = "release"
 # opt-level = "z"
-# lto = true
-# codegen-units = 1
-# panic = "abort"
-# strip = "symbols"
-
-# [profile.test]
-# opt-level = 0
-# debug = true
 
 # =============================================================================
 # Dependency overrides
