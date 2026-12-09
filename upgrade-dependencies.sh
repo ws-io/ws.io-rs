@@ -1,11 +1,12 @@
-#!/bin/bash
+#!/usr/bin/env bash
 
 set -euo pipefail
+shopt -s inherit_errexit
 
 SCRIPT_DIR="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 cd "${SCRIPT_DIR}"
 
-[[ " $@ " =~ ' -c ' ]] && rm -rf ./Cargo.lock ./target
+[[ " $* " =~ ' -c ' ]] && rm -rf ./Cargo.lock ./bun.lock ./node_modules ./target
 
 # cargo upgrade ignores registry.global-min-publish-age, so pass the newest eligible version of each dependency.
 min_publish_age="$(cargo -Zunstable-options config get --format json-value registry.global-min-publish-age 2>/dev/null || true)"
@@ -121,3 +122,5 @@ mapfile -t upgrade_args <<<"${upgrade_args_text}"
 
 ((${#upgrade_args[@]})) && cargo upgrade -i allow "${upgrade_args[@]}"
 cargo update
+scripts/kit/run.sh update --latest
+./modify-files-permissions.sh

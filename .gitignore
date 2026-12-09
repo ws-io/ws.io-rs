@@ -21,6 +21,10 @@ Cargo.lock
 
 ### Other ###
 
+# Bun dependencies and ESLint cache
+.eslintcache
+node_modules/
+
 # Caches and temps
 .cache/
 .temp/
