@@ -11,7 +11,7 @@ profile-rustflags = true
 # ignore, so expanded dependency macros would show up in the report.
 coverage = "llvm-cov --all-features --color always --ignore-filename-regex=/\\.cargo/(registry|git)/ --quiet"
 coverage-generate = "llvm-cov --all-features --ignore-filename-regex=/\\.cargo/(registry|git)/ --lcov --output-path ./lcov.info --quiet"
-# Dylint checks; install cargo-dylint before use.
+# Dylint checks; install cargo-dylint and dylint-link before use.
 dlint = "dylint --all --workspace -- --all-features --all-targets --message-format=short --quiet"
 dlint-fix = "dylint --all --workspace --fix -- --all-features --all-targets --message-format=short --quiet"
 format = "fmt --all -- --check"

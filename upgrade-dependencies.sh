@@ -8,6 +8,8 @@ cd "${SCRIPT_DIR}"
 
 [[ " $* " =~ ' -c ' ]] && rm -rf ./Cargo.lock ./bun.lock ./node_modules ./target
 
+scripts/kit/run.sh update --latest
+
 # cargo upgrade ignores registry.global-min-publish-age, so pass the newest eligible version of each dependency.
 min_publish_age="$(cargo -Zunstable-options config get --format json-value registry.global-min-publish-age 2>/dev/null || true)"
 upgrade_args_text="$(
@@ -122,5 +124,4 @@ mapfile -t upgrade_args <<<"${upgrade_args_text}"
 
 ((${#upgrade_args[@]})) && cargo upgrade -i allow "${upgrade_args[@]}"
 cargo update
-scripts/kit/run.sh update --latest
 ./modify-files-permissions.sh
