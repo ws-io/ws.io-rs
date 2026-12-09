@@ -1,0 +1,26 @@
+{
+  "name": "@kikiutils/scripts-kit",
+  "type": "module",
+  "private": true,
+  "exports": {
+    "./download": "./src/download.ts",
+    "./eslint": "./eslint/index.mjs",
+    "./exec": "./src/exec.ts",
+    "./linux/apt": "./src/linux/apt.ts",
+    "./linux/dpkg": "./src/linux/dpkg.ts",
+    "./linux/system": "./src/linux/system.ts",
+    "./linux/users": "./src/linux/users.ts",
+    "./logger": "./src/logger.ts",
+    "./prompt": "./src/prompt.ts",
+    "./system": "./src/system.ts"
+  },
+  "dependencies": {
+    "@commander-js/extra-typings": "^15.1.0",
+    "@inquirer/prompts": "^9.0.0",
+    "@kikiutils/shared": "^24.2.0",
+    "axios": "^1.22.0",
+    "commander": "^15.1.0",
+    "execa": "^10.2.1",
+    "ts-extras": "^3.0.0"
+  }
+}

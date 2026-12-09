@@ -1,0 +1,6 @@
+{
+  "extends": "@kikiutils/tsconfigs/bun.json",
+  "include": [
+    "./**/*.ts"
+  ]
+}

@@ -1,0 +1,2 @@
+# Shipped with kit, so a Windows checkout with core.autocrlf keeps run.sh and bun/ LF-only in repositories without such a rule.
+* text=auto eol=lf
