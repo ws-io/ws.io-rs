@@ -6,10 +6,13 @@ import { logger } from '@kikiutils/scripts-kit/logger';
 import { requireCommand } from '@kikiutils/scripts-kit/system';
 import { Path } from '@kikiutils/shared/classes/path';
 
+import { windowsMsvcTarget } from './constants/windows-msvc';
+
 // Each publishes binaries with its releases.
 const prebuiltCrates = [
     'cargo-dylint',
     'cargo-llvm-cov',
+    'cargo-xwin',
     'dylint-link',
 ];
 
@@ -21,7 +24,7 @@ const mordantRev = '6cc00ea760233b179e8d443488632772cae01040';
 const mordantToolchain = 'nightly-2026-11-14';
 
 new Command()
-    .description('Installs or updates the cargo subcommands used by the aliases in .cargo/config.toml and by upgrade-dependencies.sh: Dylint, cargo-llvm-cov and cargo-edit through cargo-binstall where upstream publishes binaries, and Mordant from its pinned commit.')
+    .description('Installs or updates the cargo subcommands used by the aliases in .cargo/config.toml and by upgrade-dependencies.sh: Dylint, cargo-llvm-cov, cargo-xwin and cargo-edit through cargo-binstall where upstream publishes binaries, and Mordant from its pinned commit.')
     .parse();
 
 // rustup also provides cargo, and installs the toolchains and components below.
@@ -50,6 +53,10 @@ await run`cargo install --locked ${sourceCrates}`;
 // Run from the repository root so rustup adds it to the toolchain in rust-toolchain.toml.
 logger.info('Adding llvm-tools for cargo-llvm-cov...');
 await runInRoot`rustup component add llvm-tools-preview`;
+
+// cargo-xwin checks and lints this target from Linux.
+logger.info(`Adding the ${windowsMsvcTarget} target...`);
+await runInRoot`rustup target add ${windowsMsvcTarget}`;
 
 logger.info('Building Mordant...');
 await run`rustup toolchain install ${mordantToolchain} --profile minimal --component llvm-tools-preview --component rustc-dev`;
