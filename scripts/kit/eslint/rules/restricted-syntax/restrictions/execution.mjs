@@ -12,4 +12,9 @@ export const executionRestrictions = [
         // Only a command that starts with apt: one run elsewhere, such as through chroot, updates another system than updateAptIndex would.
         selector: String.raw`TaggedTemplateExpression > TemplateLiteral > TemplateElement[value.raw=/^\s*apt(?:-get)?(?:\s+\S+)*?\s+update(?:\s|$)/]`,
     },
+    {
+        message: 'Install, purge and simulate purges with installPackages, installMissingPackages, purgePackages and simulatePurge from @kikiutils/scripts-kit/linux/apt: they leave out recommended packages unless asked, and stop the units of a package before purging it, whose timers otherwise fail until the next boot.',
+        // Every apt-get command with these operations goes through the kit, so there is no form to tell apart; options are often interpolated, so any part of the template may hold the operation.
+        selector: String.raw`TaggedTemplateExpression[quasi.quasis.0.value.raw=/^\s*apt(?:-get)?\s/] > TemplateLiteral > TemplateElement[value.raw=/(?:^|\s)(?:install|purge)(?:\s|$)/]`,
+    },
 ];
