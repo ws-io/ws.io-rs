@@ -67,13 +67,21 @@ jobs:
         with:
           cache: false
 
-      - name: Install cargo-hack and mold
+      # shellcheck and shfmt are used by the scripts' lint.
+      - name: Install cargo-hack, mold, shellcheck and shfmt
         uses: taiki-e/install-action@v2
         with:
-          tool: cargo-hack,mold
+          tool: cargo-hack,mold,shellcheck,shfmt
 
       - name: Check formatting
         run: cargo format
+
+      # run.sh installs dependencies only before running a script file, not before a package.json script.
+      - name: Install script dependencies
+        run: scripts/kit/run.sh install --frozen-lockfile
+
+      - name: Lint scripts
+        run: scripts/kit/run.sh run lint
 
       - name: Run Clippy
         run: cargo lint-strict
