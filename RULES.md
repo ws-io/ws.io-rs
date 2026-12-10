@@ -23,8 +23,8 @@ cd "${SCRIPT_DIR}"
 
 - 入口檔在 `scripts/` 下、頂層直接執行；被匯入的放 `scripts/libs/`，常數放 `scripts/constants/`。
 - kit 已提供的（`@kikiutils/scripts-kit/*`，見 `kit/package.json` 的 `exports`）不另寫。
-- 多檔共用的路徑放 `scripts/constants/paths/index.ts`，`import * as paths` 後以 `paths.<群組>.<名稱>` 取用。
-- 可重跑：重複執行結果不變；破壞性操作前先確認狀態，需要使用者確認時以 `assertCanConfirm` 先擋下無終端又沒傳 `--yes` 的執行。
+- 多檔共用的路徑放 `scripts/constants/paths/`：`index.ts` 直接匯出各路徑常數，群組各放一檔，以 `export * as <群組> from './<群組>'` 匯出；`import * as paths` 後以 `paths.<名稱>`、`paths.<群組>.<名稱>` 取用。
+- 可重跑：重複執行結果不變；破壞性操作前先確認狀態，需要使用者確認時以 `assertInteractive` 先擋下無終端又沒傳 `--yes` 的執行。
 - 錯誤訊息寫原因與下一步。
 
 ### 入口檔
@@ -36,5 +36,5 @@ cd "${SCRIPT_DIR}"
 
 - secret 不放命令列參數、不輸出到 log。
 - 下載後驗 SHA-256（`downloadVerified`）：固定版本寫死 hash；最新版先解析出具體版本，再驗上游提供的 checksum（GitHub release 用 `downloadGithubReleaseAsset`）。
-- 系統檔以 `Path` 的 `replaceFile(data, mode)` 寫入，目錄以 `makeDirectory(mode)` 建立；新建的明確指定權限，修改既有檔時省略 `mode` 以保留原權限。
+- 系統檔以 `Path` 的 `replaceFile(data, mode)` 寫入，目錄以 `makeDirectory(mode)` 建立；新建的明確指定權限，修改既有檔時省略 `mode` 以保留原權限（`updateTextFile`）；內容不變就不寫的用 `writeFileIfChanged`，保留 mtime。
 - 需要 root 時以 `assertRoot` 先報錯，不等到寫入系統檔時才失敗。

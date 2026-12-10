@@ -19,14 +19,14 @@ export async function downloadGithubReleaseAsset(release: GithubRelease, name: s
 }
 
 export async function downloadVerified(url: string, sha256: string, label: string) {
-    const data = new Uint8Array(await getOk<ArrayBuffer>(url, `download ${label}`, { responseType: 'arraybuffer' }));
+    const data = new Uint8Array(await httpGet<ArrayBuffer>(url, `download ${label}`, { responseType: 'arraybuffer' }));
     const actual = cryptoSha256(data);
     if (actual !== sha256) throw new Error(`SHA-256 mismatch for ${label}: expected ${sha256}, got ${actual}. Rerun; if it persists, verify the file with its publisher before updating the checksum.`);
     return data;
 }
 
 export async function fetchLatestGithubRelease(repository: string, tagPattern: RegExp) {
-    const release = await getOk<GithubRelease>(
+    const release = await httpGet<GithubRelease>(
         `https://api.github.com/repos/${repository}/releases/latest`,
         `fetch the latest ${repository} release`,
         { headers: { accept: 'application/vnd.github+json' } },
@@ -36,8 +36,8 @@ export async function fetchLatestGithubRelease(repository: string, tagPattern: R
     return release;
 }
 
-/** `action` completes "Failed to …". */
-async function getOk<T>(url: string, action: string, config: AxiosRequestConfig) {
+/** The body of a 2xx response; any other status fails naming `action`, which completes "Failed to …". */
+export async function httpGet<T>(url: string, action: string, config?: AxiosRequestConfig) {
     const { data, status } = await axios.get<T>(
         url,
         {

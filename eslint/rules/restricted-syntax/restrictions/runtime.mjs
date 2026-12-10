@@ -1,44 +1,22 @@
-// Members Path has as methods; the rest, such as constants or the Sync functions, stay importable. node:fs watch is left out, as Path#watch is the async iterator of node:fs/promises without the callback form, and so is resolve: Path.resolve appends a later absolute segment instead of starting over from it.
+import * as fs from 'node:fs';
+import * as fsPromises from 'node:fs/promises';
+import * as path from 'node:path';
+
+import { Path } from '@kikiutils/shared/classes/path';
+
+const nodePathExports = new Set([
+    ...Object.keys(fs),
+    ...Object.keys(fsPromises),
+    ...Object.keys(path),
+]);
+
+// Read from Path, so its new methods are covered; the rest, such as constants or the Sync functions, stay importable. node:fs watch is left out, as Path#watch is the async iterator of node:fs/promises without the callback form, and so is resolve: Path.resolve appends a later absolute segment instead of starting over from it. symlink is Path#symlinkTo.
 const pathMethods = [
-    'access',
-    'appendFile',
-    'basename',
-    'chmod',
-    'chown',
-    'copyFile',
-    'cp',
-    'createReadStream',
-    'createWriteStream',
-    'dirname',
-    'exists',
-    'extname',
-    'format',
-    'glob',
-    'isAbsolute',
-    'join',
-    'lstat',
-    'mkdir',
-    'mkdtemp',
-    'normalize',
-    'open',
-    'opendir',
-    'parse',
-    'readFile',
-    'readdir',
-    'readlink',
-    'realpath',
-    'relative',
-    'rename',
-    'rm',
-    'rmdir',
-    'stat',
-    'symlink',
-    'toNamespacedPath',
-    'truncate',
-    'unlink',
-    'utimes',
-    'writeFile',
-];
+    ...new Set([
+        ...Object.getOwnPropertyNames(Path),
+        ...Object.getOwnPropertyNames(Path.prototype),
+    ]),
+].filter((name) => nodePathExports.has(name) && name !== 'resolve' && name !== 'watch').concat('symlink').sort();
 
 const fsModule = 'ImportDeclaration[source.value=/^(?:node:)?(?:fs|fs\\/promises|path)$/]';
 
@@ -79,7 +57,7 @@ export const runtimeRestrictions = [
         selector: String.raw`ImportDeclaration[source.value=/^(?:node:)?crypto$/] > ImportSpecifier[imported.name=/^(?:createHash|hash)$/]`,
     },
     {
-        message: 'Resolve paths from import.meta.dir; the working directory depends on where the script was started, and changing it affects imported modules.',
+        message: 'Resolve paths from kitPaths.projectDir or kitPaths.scriptsDir, or from import.meta.dir for files beside this module; the working directory depends on where the script was started, and changing it affects imported modules.',
         selector: 'MemberExpression[object.name="process"][property.name=/^(?:chdir|cwd)$/]',
     },
     {
@@ -97,6 +75,29 @@ export const runtimeRestrictions = [
             'Literal[value=/`/]',
             'TemplateLiteral > TemplateElement[value.cooked=/`/]',
         ].map((text) => `:matches(NewExpression[callee.name=/Error$/], CallExpression[callee.object.name="logger"], CallExpression[callee.property.name=/^(?:argument|description|option|requiredOption)$/]) > ${text}`).join(', '),
+    },
+    {
+        message: 'Poll with waitUntil from @kikiutils/scripts-kit/wait instead of sleeping in a loop; it keeps the interval and the deadline in one place and tells whether the check held.',
+        // Only a sleep that is itself a statement of the loop body: one in a callback, a nested loop or a branch may serve another purpose. Not for...of, for...in or a for over an array's indices, whose sleeps usually space out work on each item. The Promise form is the one whose executor only hands its own callback to setTimeout; one that also listens for an event, or runs work in the timer, does more than sleep.
+        selector: [
+            'BlockStatement.body > ExpressionStatement',
+            'ExpressionStatement.body',
+        ].flatMap((statement) => [
+            'CallExpression.argument[callee.object.name="Bun"][callee.property.name="sleep"]',
+            'CallExpression.argument[callee.name=/^(?:setTimeout|sleep)$/]',
+            // Down to the setTimeout call, which is reported: esquery does not match a :has with more than one child step.
+            'NewExpression.argument[callee.name="Promise"] > :function.arguments > CallExpression.body[callee.name="setTimeout"][arguments.0.type="Identifier"]',
+            'NewExpression.argument[callee.name="Promise"] > :function.arguments > BlockStatement.body[body.length=1] > ExpressionStatement > CallExpression.expression[callee.name="setTimeout"][arguments.0.type="Identifier"]',
+        ].map((sleep) => `:matches(DoWhileStatement, ForStatement:not([test.right.property.name="length"]), WhileStatement) > ${statement} > AwaitExpression.expression > ${sleep}`)).join(', '),
+    },
+    {
+        message: 'Probe a port with canConnect from @kikiutils/scripts-kit/net, which times out and always closes the socket.',
+        selector: String.raw`ImportDeclaration[source.value=/^(?:node:)?net$/] > ImportSpecifier[imported.name=/^(?:Socket|connect|createConnection)$/]`,
+    },
+    {
+        message: 'Take the repository root and scripts/ from kitPaths.projectDir and kitPaths.scriptsDir (import * as kitPaths from @kikiutils/scripts-kit/constants/paths) instead of climbing from this file, which breaks when the file moves.',
+        // Only climbing: a path to a file beside this one stays relative to it.
+        selector: String.raw`NewExpression[callee.name="Path"][arguments.0.object.type="MetaProperty"][arguments.0.property.name="dir"]:has(> Literal[value=/(?:^|\/)\.\.(?:\/|$)/])`,
     },
     {
         message: 'Log through the logger from @kikiutils/scripts-kit/logger, so every script shares one output format.',
