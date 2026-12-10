@@ -5,7 +5,6 @@ edition.workspace = true
 rust-version.workspace = true
 
 description = "Event-based WebSocket server for ws.io with namespaces, rooms, and broadcasting, mounted as a Tower layer or a Hyper service."
-# documentation = "https://docs.rs/crate-name"
 # homepage.workspace = true
 license.workspace = true
 readme = "./README.md"
@@ -104,13 +103,13 @@ foldhash = "0.2.0"
 form_urlencoded = "1.2.3"
 futures-util = { version = "0.3.34", default-features = false }
 http = "1.6.0"
-hyper = "1.13.0"
-hyper-util = { version = "0.1.21", features = ["tokio"] }
+hyper = "1.13.1"
+hyper-util = { version = "0.1.22", features = ["tokio"] }
 kikiutils = { version = "1.2.0", features = ["atomic-enum-cell"] }
 num_enum = "0.7.6"
 parking_lot = "0.13.0"
 roaring = "0.12.0"
-serde = "1.0.229"
+serde = "1.0.230"
 tokio = { version = "1.54.1", features = ["macros", "rt", "sync", "time"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 tokio-util = { version = "0.7.20", features = ["rt"] }
@@ -181,7 +180,6 @@ wsio-core.workspace = true
 # [target.'aarch64-apple-ios'.dependencies]
 # [target.'aarch64-linux-android'.dependencies]
 # [target.'wasm32-unknown-unknown'.dependencies]
-# [target.'cfg(all(target_os = "linux", target_env = "musl"))'.dependencies]
 # [target.'cfg(all(target_vendor = "apple", target_arch = "aarch64"))'.dependencies]
 
 # =============================================================================
@@ -230,7 +228,6 @@ wsio-core.workspace = true
 # [target.'aarch64-apple-ios'.build-dependencies]
 # [target.'aarch64-linux-android'.build-dependencies]
 # [target.'wasm32-unknown-unknown'.build-dependencies]
-# [target.'cfg(all(target_os = "linux", target_env = "musl"))'.build-dependencies]
 # [target.'cfg(all(target_vendor = "apple", target_arch = "aarch64"))'.build-dependencies]
 
 # =============================================================================
@@ -241,7 +238,7 @@ wsio-core.workspace = true
 [dev-dependencies]
 async-trait = "0.1.92"
 futures-util = { version = "0.3.34", default-features = false, features = ["async-await"] }
-hyper = { version = "1.13.0", features = ["http1", "server"] }
+hyper = { version = "1.13.1", features = ["http1", "server"] }
 tokio = { version = "1.54.1", features = ["io-util", "test-util"] }
 
 # -----------------------------------------------------------------------------
@@ -282,7 +279,6 @@ tokio = { version = "1.54.1", features = ["io-util", "test-util"] }
 # [target.'aarch64-apple-ios'.dev-dependencies]
 # [target.'aarch64-linux-android'.dev-dependencies]
 # [target.'wasm32-unknown-unknown'.dev-dependencies]
-# [target.'cfg(all(target_os = "linux", target_env = "musl"))'.dev-dependencies]
 # [target.'cfg(all(target_vendor = "apple", target_arch = "aarch64"))'.dev-dependencies]
 
 # =============================================================================

@@ -5,7 +5,6 @@ edition.workspace = true
 rust-version.workspace = true
 
 description = "Reserved for future ws.io adapter integrations."
-# documentation = "https://docs.rs/crate-name"
 # homepage.workspace = true
 license.workspace = true
 readme = "./README.md"
@@ -140,7 +139,6 @@ full = []
 # [target.'aarch64-apple-ios'.dependencies]
 # [target.'aarch64-linux-android'.dependencies]
 # [target.'wasm32-unknown-unknown'.dependencies]
-# [target.'cfg(all(target_os = "linux", target_env = "musl"))'.dependencies]
 # [target.'cfg(all(target_vendor = "apple", target_arch = "aarch64"))'.dependencies]
 
 # =============================================================================
@@ -189,7 +187,6 @@ full = []
 # [target.'aarch64-apple-ios'.build-dependencies]
 # [target.'aarch64-linux-android'.build-dependencies]
 # [target.'wasm32-unknown-unknown'.build-dependencies]
-# [target.'cfg(all(target_os = "linux", target_env = "musl"))'.build-dependencies]
 # [target.'cfg(all(target_vendor = "apple", target_arch = "aarch64"))'.build-dependencies]
 
 # =============================================================================
@@ -238,7 +235,6 @@ full = []
 # [target.'aarch64-apple-ios'.dev-dependencies]
 # [target.'aarch64-linux-android'.dev-dependencies]
 # [target.'wasm32-unknown-unknown'.dev-dependencies]
-# [target.'cfg(all(target_os = "linux", target_env = "musl"))'.dev-dependencies]
 # [target.'cfg(all(target_vendor = "apple", target_arch = "aarch64"))'.dev-dependencies]
 
 # =============================================================================

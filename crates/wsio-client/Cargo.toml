@@ -5,7 +5,6 @@ edition.workspace = true
 rust-version.workspace = true
 
 description = "Event-based WebSocket client for ws.io with automatic reconnection, buffered emits, and optional TLS."
-# documentation = "https://docs.rs/crate-name"
 # homepage.workspace = true
 license.workspace = true
 readme = "./README.md"
@@ -105,7 +104,7 @@ futures-util = { version = "0.3.34", default-features = false }
 kikiutils = { version = "1.2.0", features = ["atomic-enum-cell"] }
 num_enum = "0.7.6"
 parking_lot = "0.13.0"
-serde = "1.0.229"
+serde = "1.0.230"
 tokio = { version = "1.54.1", features = ["macros", "rt", "sync", "time"] }
 tokio-tungstenite = "0.30.0"
 tokio-util = "0.7.20"
@@ -175,7 +174,6 @@ wsio-core.workspace = true
 # [target.'aarch64-apple-ios'.dependencies]
 # [target.'aarch64-linux-android'.dependencies]
 # [target.'wasm32-unknown-unknown'.dependencies]
-# [target.'cfg(all(target_os = "linux", target_env = "musl"))'.dependencies]
 # [target.'cfg(all(target_vendor = "apple", target_arch = "aarch64"))'.dependencies]
 
 # =============================================================================
@@ -224,7 +222,6 @@ wsio-core.workspace = true
 # [target.'aarch64-apple-ios'.build-dependencies]
 # [target.'aarch64-linux-android'.build-dependencies]
 # [target.'wasm32-unknown-unknown'.build-dependencies]
-# [target.'cfg(all(target_os = "linux", target_env = "musl"))'.build-dependencies]
 # [target.'cfg(all(target_vendor = "apple", target_arch = "aarch64"))'.build-dependencies]
 
 # =============================================================================
@@ -275,7 +272,6 @@ tokio = { version = "1.54.1", features = ["test-util"] }
 # [target.'aarch64-apple-ios'.dev-dependencies]
 # [target.'aarch64-linux-android'.dev-dependencies]
 # [target.'wasm32-unknown-unknown'.dev-dependencies]
-# [target.'cfg(all(target_os = "linux", target_env = "musl"))'.dev-dependencies]
 # [target.'cfg(all(target_vendor = "apple", target_arch = "aarch64"))'.dev-dependencies]
 
 # =============================================================================
