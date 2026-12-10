@@ -1,9 +1,12 @@
 // Usage: scripts/kit/run.sh scripts/lint.ts [-a] [-f [-k]]
 
 import { Command } from '@commander-js/extra-typings';
-import { execaParsed } from '@kikiutils/scripts-kit/exec';
+import * as kitPaths from '@kikiutils/scripts-kit/constants/paths';
+import {
+    runInherited,
+    runParsed,
+} from '@kikiutils/scripts-kit/exec';
 import { logger } from '@kikiutils/scripts-kit/logger';
-import { Path } from '@kikiutils/shared/classes/path';
 import { execa } from 'execa';
 
 import { windowsMsvcTarget } from './constants/windows-msvc';
@@ -31,7 +34,7 @@ interface CompilerMessage {
 
 // Dylint and Mordant exit successfully on warnings, so checks look for compiler diagnostics instead.
 const diagnosticPattern = /^.+?:\d+:\d+: (?:warning|error)/m;
-const rootDir = new Path(import.meta.dir, '..').value;
+const rootDir = kitPaths.projectDir.value;
 
 const program = new Command()
     .description('Checks formatting, Clippy, Dylint, Mordant and the scripts\' lints; with -f, applies their fixes instead.')
@@ -82,10 +85,9 @@ async function fixTarget(target: Target, keepUnusedImports: boolean) {
 
     // Profile rustflags from the environment are appended to the configured ones, unlike RUSTFLAGS, which would replace the target's linker flags.
     if (keepUnusedImports) env.CARGO_PROFILE_DEV_RUSTFLAGS = `${env.CARGO_PROFILE_DEV_RUSTFLAGS ?? ''} -Aunused_imports`.trim();
-    const cargo = execa({
+    const cargo = runInherited({
         cwd: rootDir,
         env,
-        stdio: 'inherit',
     });
 
     const fixArgs = [
@@ -114,7 +116,7 @@ async function listUnusedImports(target: Target) {
         targetArgs,
     } = await setupTarget(target);
 
-    const { stdout } = await execaParsed({
+    const { stdout } = await runParsed({
         cwd: rootDir,
         env,
     })`cargo check ${targetArgs} --all-features --all-targets --message-format=json --quiet`;
@@ -166,7 +168,7 @@ async function setupTarget(target: Target): Promise<{ env: Env; targetArgs: stri
     }
 
     // Linking Dylint's lint libraries needs the toolchain's own libraries.
-    const { stdout: sysroot } = await execaParsed({ cwd: rootDir })`rustc --print sysroot`;
+    const { stdout: sysroot } = await runParsed({ cwd: rootDir })`rustc --print sysroot`;
     return {
         env: {
             ...process.env,
@@ -180,10 +182,7 @@ const options = program.opts();
 
 if (options.k && !options.f) throw new Error('-k only applies with -f; add -f to apply fixes while keeping unused imports.');
 
-const bun = execa({
-    cwd: rootDir,
-    stdio: 'inherit',
-});
+const bun = runInherited({ cwd: rootDir });
 
 if (options.f) {
     if (options.a) await fixAllTargets(options.k ?? false);

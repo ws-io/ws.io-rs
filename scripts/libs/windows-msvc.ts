@@ -1,4 +1,4 @@
-import { execaParsed } from '@kikiutils/scripts-kit/exec';
+import { runParsed } from '@kikiutils/scripts-kit/exec';
 import { Path } from '@kikiutils/shared/classes/path';
 
 import {
@@ -14,7 +14,7 @@ const llvmBinDir = new Path(`/usr/lib/llvm-${llvmMajor}/bin`);
  */
 export async function loadWindowsMsvcEnv() {
     const env: Record<string, string | undefined> = await prepareWindowsMsvcEnv();
-    const { stdout } = await execaParsed({ env })`cargo xwin env --target ${windowsMsvcTarget}`;
+    const { stdout } = await runParsed({ env })`cargo xwin env --target ${windowsMsvcTarget}`;
     for (const line of stdout.split('\n')) {
         const unset = /^unset (\w+);$/.exec(line);
         if (unset) {
@@ -27,7 +27,7 @@ export async function loadWindowsMsvcEnv() {
     }
 
     // Linking host-side tools such as Dylint's lint libraries needs the toolchain's own libraries, which cargo xwin env leaves out.
-    const { stdout: sysroot } = await execaParsed({ env })`rustc --print sysroot`;
+    const { stdout: sysroot } = await runParsed({ env })`rustc --print sysroot`;
     env.LIBRARY_PATH = `${sysroot}/lib${env.LIBRARY_PATH ? `:${env.LIBRARY_PATH}` : ''}`;
     return env;
 }
