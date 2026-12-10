@@ -13,7 +13,7 @@ license = "MIT"
 repository = "https://github.com/ws-io/ws.io-rs"
 
 # Optional cargo/tool metadata.
-# [package.metadata]
+# [workspace.metadata]
 
 
 # =============================================================================
@@ -53,7 +53,7 @@ unnecessary_safety_comment = "warn"
 unnecessary_safety_doc = "warn"
 
 # Allow
-# Unpublished crates leave these fields empty; `cargo publish` already requires description and license.
+# Unpublished crates leave these fields empty; `cargo publish` already requires description and license or license-file.
 cargo_common_metadata = "allow"
 # Invariant messages read better than fallbacks written only to avoid a panic.
 expect_used = "allow"
@@ -117,12 +117,6 @@ wsio-core = { path = "./crates/wsio-core", version = "2.0.0" }
 debug = "line-tables-only"
 strip = "none"
 
-# [profile.dev]
-# opt-level = 0
-# debug = true
-# incremental = true
-# overflow-checks = true
-
 [profile.release]
 codegen-units = 1
 debug = false
@@ -143,14 +137,6 @@ strip = "symbols"
 # [profile.release-small]
 # inherits = "release"
 # opt-level = "z"
-# lto = true
-# codegen-units = 1
-# panic = "abort"
-# strip = "symbols"
-
-# [profile.test]
-# opt-level = 0
-# debug = true
 
 # =============================================================================
 # Dependency overrides

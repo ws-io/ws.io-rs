@@ -21,9 +21,21 @@ Cargo.lock
 
 ### Other ###
 
+# Bun dependencies and ESLint cache
+.eslintcache
+node_modules/
+
 # Caches and temps
 .cache/
 .temp/
+
+# dotenv files; shared .env.<mode> files stay tracked
+.env
+.env.local
+.env.*.local
+
+# OS files
+.DS_Store
 
 # dist output
 dist/
@@ -70,5 +82,6 @@ repomix-output.*
 
 # Test-related files
 coverage/
+lcov.info
 
 ### Custom ###

@@ -3,12 +3,64 @@
     "editor.insertSpaces": true,
     "editor.tabSize": 2
   },
+  "[nginx]": {
+    "editor.formatOnSave": true
+  },
+  "[rust]": {
+    "editor.formatOnSave": true
+  },
+  "[shellscript]": {
+    "editor.formatOnSave": true
+  },
   "[toml]": {
     "editor.formatOnSave": false,
     "editor.tabSize": 2
   },
-  "editor.formatOnSave": true,
+  "editor.codeActionsOnSave": {
+    "source.fixAll.eslint": "explicit",
+    "source.organizeImports": "never"
+  },
+  "editor.formatOnSave": false,
+  "eslint.rules.customizations": [
+    { "fixable": true, "rule": "*-dangle", "severity": "off" },
+    { "fixable": true, "rule": "*-indent", "severity": "off" },
+    { "fixable": true, "rule": "*-newline", "severity": "off" },
+    { "fixable": true, "rule": "*-order", "severity": "off" },
+    { "fixable": true, "rule": "*-spaces", "severity": "off" },
+    { "fixable": true, "rule": "*-spacing", "severity": "off" },
+    { "fixable": true, "rule": "*quotes", "severity": "off" },
+    { "fixable": true, "rule": "*semi", "severity": "off" },
+    { "fixable": true, "rule": "format/*", "severity": "off" },
+    { "fixable": true, "rule": "style/*", "severity": "off" }
+  ],
+  "eslint.validate": [
+    "astro",
+    "css",
+    "dockercompose",
+    "gql",
+    "graphql",
+    "html",
+    "javascript",
+    "javascriptreact",
+    "json",
+    "jsonc",
+    "less",
+    "markdown",
+    "pcss",
+    "postcss",
+    "scss",
+    "svelte",
+    "toml",
+    "typescript",
+    "typescriptreact",
+    "vue",
+    "xml",
+    "yaml"
+  ],
+  "eslint.workingDirectories": [{ "mode": "auto" }],
+  "prettier.enable": false,
   "rust-analyzer.cargo.features": [
     "full"
-  ]
+  ],
+  "rust-analyzer.check.command": "clippy"
 }
