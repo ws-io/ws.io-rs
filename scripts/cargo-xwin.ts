@@ -1,7 +1,7 @@
 // Usage: scripts/kit/run.sh scripts/cargo-xwin.ts <cargo xwin arguments...>
 
 import { Command } from '@commander-js/extra-typings';
-import { execa } from 'execa';
+import { runInherited } from '@kikiutils/scripts-kit/exec';
 
 import { prepareWindowsMsvcEnv } from './libs/windows-msvc';
 
@@ -13,7 +13,4 @@ const program = new Command()
     .parse();
 
 const env = await prepareWindowsMsvcEnv();
-await execa({
-    env,
-    stdio: 'inherit',
-})`cargo xwin ${program.args}`;
+await runInherited({ env })`cargo xwin ${program.args}`;

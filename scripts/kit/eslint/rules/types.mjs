@@ -10,6 +10,8 @@ export function getTypes(context) {
             const type = typeOf(node);
             return type.aliasSymbol?.getName() ?? type.getSymbol()?.getName();
         },
+        /** The file an import source resolves to, or undefined when it does not resolve. */
+        moduleFileOf: (node) => checker.getSymbolAtLocation(services.esTreeNodeToTSNodeMap.get(node))?.declarations?.[0]?.getSourceFile().fileName,
         returnsPromise: (node) => typeOf(node).getCallSignatures().some((signature) => checker.getAwaitedType(signature.getReturnType()) !== signature.getReturnType()),
     };
 }

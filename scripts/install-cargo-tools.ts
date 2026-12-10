@@ -1,10 +1,11 @@
 // Usage: scripts/kit/run.sh scripts/install-cargo-tools.ts
 
 import { Command } from '@commander-js/extra-typings';
+import { installCargoTools } from '@kikiutils/scripts-kit/cargo';
+import * as kitPaths from '@kikiutils/scripts-kit/constants/paths';
 import { run } from '@kikiutils/scripts-kit/exec';
 import { logger } from '@kikiutils/scripts-kit/logger';
 import { requireCommand } from '@kikiutils/scripts-kit/system';
-import { Path } from '@kikiutils/shared/classes/path';
 
 import { windowsMsvcTarget } from './constants/windows-msvc';
 
@@ -27,28 +28,15 @@ new Command()
     .description('Installs or updates the cargo subcommands used by the aliases in .cargo/config.toml and by upgrade-dependencies.sh: Dylint, cargo-llvm-cov, cargo-xwin and cargo-edit through cargo-binstall where upstream publishes binaries, and Mordant from its pinned commit.')
     .parse();
 
-// rustup also provides cargo, and installs the toolchains and components below.
+// Installs the toolchains and components below.
 requireCommand('rustup', 'install Rust with rustup (https://rustup.rs) first');
-// The C compiler builds the crates without prebuilt binaries; on Windows, the MSVC linker does instead.
-if (process.platform !== 'win32') requireCommand('cc', 'install a C compiler (build-essential on Debian/Ubuntu, Xcode Command Line Tools on macOS) first');
 
-const runInRoot = run({ cwd: new Path(import.meta.dir, '..').value });
+const runInRoot = run({ cwd: kitPaths.projectDir.value });
 
-if (Bun.which('cargo-binstall')) {
-    logger.info('Updating cargo-binstall...');
-    await run`cargo binstall --no-confirm --disable-strategies quick-install cargo-binstall`;
-} else {
-    // Built once from crates.io: its releases carry minisign signatures, not checksums this script could verify.
-    logger.info('Building cargo-binstall...');
-    await run`cargo install --locked cargo-binstall`;
-}
-
-logger.info('Installing the tools with release binaries...');
-// quick-install serves binaries built by a third party; without an upstream binary, binstall builds from source.
-await run`cargo binstall --no-confirm --locked --disable-strategies quick-install ${prebuiltCrates}`;
-
-logger.info('Building the tools without release binaries...');
-await run`cargo install --locked ${sourceCrates}`;
+await installCargoTools({
+    prebuilt: prebuiltCrates,
+    source: sourceCrates,
+});
 
 // Run from the repository root so rustup adds it to the toolchain in rust-toolchain.toml.
 logger.info('Adding llvm-tools for cargo-llvm-cov...');

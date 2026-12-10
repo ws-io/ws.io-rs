@@ -6,7 +6,6 @@ import {
     resolve,
 } from 'node:path';
 
-// Importing an entry file runs it. An entry is a script that the modules globs do not cover.
 export const noEntryImports = {
     meta: {
         schema: [

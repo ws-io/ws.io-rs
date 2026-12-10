@@ -1,11 +1,13 @@
 // Usage: scripts/kit/run.sh scripts/upgrade-dependencies.ts
 
 import { Command } from '@commander-js/extra-typings';
-import { execaParsed } from '@kikiutils/scripts-kit/exec';
+import * as kitPaths from '@kikiutils/scripts-kit/constants/paths';
+import { httpGet } from '@kikiutils/scripts-kit/download';
+import {
+    runInherited,
+    runParsed,
+} from '@kikiutils/scripts-kit/exec';
 import { logger } from '@kikiutils/scripts-kit/logger';
-import { Path } from '@kikiutils/shared/classes/path';
-import axios from 'axios';
-import { execa } from 'execa';
 
 interface CargoMetadata {
     packages: Array<{
@@ -35,16 +37,13 @@ const ageUnitSeconds: Record<string, number> = {
 };
 
 const indexFetchConcurrency = 8;
-const rootDir = new Path(import.meta.dir, '..');
+const rootDir = kitPaths.projectDir;
 
 new Command()
     .description('Upgrades Bun dependencies, then raises Cargo requirements to the newest versions old enough for registry.global-min-publish-age and updates Cargo.lock. Run upgrade-dependencies.sh -c to start from clean lockfiles.')
     .parse();
 
-const inherited = execa({
-    cwd: rootDir.value,
-    stdio: 'inherit',
-});
+const inherited = runInherited({ cwd: rootDir.value });
 
 function compareVersions(a: string, b: string) {
     const left = parseVersion(a);
@@ -59,8 +58,9 @@ function compareVersions(a: string, b: string) {
 
 /** Versions already in Cargo.lock stay eligible inside the cooldown, as Cargo keeps them; yanked ones never are. */
 async function fetchEligibleVersions(name: string, cutoff: number, locked: string[]) {
-    const { data } = await axios.get<string>(
+    const data = await httpGet<string>(
         `https://index.crates.io/${indexPath(name.toLowerCase())}`,
+        `fetch the crates.io index entry of ${name}`,
         {
             responseType: 'text',
             timeout: 30_000,
@@ -116,7 +116,7 @@ async function readLockedVersions() {
 
 /** Missing setting means no cooldown, matching Cargo's default. */
 async function readMinPublishAge() {
-    const result = await execaParsed({
+    const result = await runParsed({
         cwd: rootDir.value,
         reject: false,
     })`cargo -Zunstable-options config get --format json-value registry.global-min-publish-age`;
@@ -131,7 +131,7 @@ async function readMinPublishAge() {
 
 /** Returns the lowest version each crates.io requirement already allows, keyed by crate name. */
 async function readRequirementFloors() {
-    const { stdout } = await execaParsed({ cwd: rootDir.value })`cargo metadata --no-deps --format-version 1`;
+    const { stdout } = await runParsed({ cwd: rootDir.value })`cargo metadata --no-deps --format-version 1`;
     const floors = new Map<string, string>();
     for (const { dependencies } of (JSON.parse(stdout) as CargoMetadata).packages) {
         for (const {
