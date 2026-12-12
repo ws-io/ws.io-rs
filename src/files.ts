@@ -1,4 +1,3 @@
-import { Buffer } from 'node:buffer';
 import { lchown } from 'node:fs/promises';
 
 import { Path } from '@kikiutils/shared/classes/path';
@@ -72,23 +71,11 @@ export async function replaceDirectoryFromArchive(dir: Path, archive: Uint8Array
 }
 
 /**
- * Applies `transform` to a text file and writes the result back only when it differs, keeping the file's mode and, as root, its owner. Returns whether it changed.
+ * Applies `transform` to a text file and writes the result back, keeping the file's mode and, as root, its owner; an unchanged text is not written. Returns whether it changed.
  */
 export async function updateTextFile(path: Path, transform: (text: string) => string) {
     const text = await path.readFile('utf8');
     const next = transform(text);
-    if (next === text) return false;
-    await path.replaceFile(next);
-    return true;
-}
-
-/**
- * Writes the file unless it already holds the data with the mode and belongs to this process's user, so an unchanged file keeps its mtime, which then tells when its content last changed. Returns whether it wrote.
- */
-export async function writeFileIfChanged(path: Path, data: string | Uint8Array, mode: number) {
-    const bytes = typeof data === 'string' ? Buffer.from(data) : data;
-    const stat = await path.lstat({ throwIfNoEntry: false });
-    if (stat?.isFile() && stat.uid === process.getuid?.() && stat.gid === process.getgid?.() && (stat.mode & 0o7777) === mode && Buffer.compare(await path.readFile(), bytes) === 0) return false;
-    await path.replaceFile(bytes, mode);
-    return true;
+    // Compared as text first: replaceFile rewrites a symbolic link even when its target holds the same bytes, and a file that is not valid UTF-8 would lose its undecodable bytes.
+    return next !== text && await path.replaceFile(next);
 }

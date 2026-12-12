@@ -152,14 +152,37 @@ export async function removeAptRepository(name: string) {
     await preferencesDir.join(name).rm({ force: true });
 }
 
-/** The installed ones of `names` that apt can purge without taking along a package outside `names`. A metapackage depending on one would go with it: ubuntu-minimal, which do-release-upgrade requires, or one that brings in what a release adds to its set. */
+/** The installed ones of `names` that apt can purge without taking along a package outside `names` or installing one in its place. A metapackage depending on one would go with it: ubuntu-minimal, which do-release-upgrade requires, or one that brings in what a release adds to its set. An alternative dependency would be swapped: apport, kept by ubuntu-cloud-minimal, takes systemd-coredump for apport-core-dump-handler. */
 export async function selectPurgeable(names: readonly string[]) {
     const installed = await listInstalledPackages();
     const purgeable: string[] = [];
+    const swapped: Array<{ name: string; replacements: string[] }> = [];
+    // With the ones already chosen: alternatives such as two providers of what a kept package needs can each go alone, but not both.
     for (const name of names.filter((name) => installed.has(name))) {
-        const dependents = (await simulatePurge([name])).filter((purged) => !names.includes(purged));
-        if (dependents.length === 0) purgeable.push(name);
-        else logger.warn(`${name} is kept: removing it would also remove ${dependents.join(', ')}.`);
+        const plan = await simulatePurgePlan([
+            ...purgeable,
+            name,
+        ]);
+
+        const dependents = plan.purged.filter((purged) => !names.includes(purged));
+        if (dependents.length > 0) logger.warn(`${name} is kept: removing it would also remove ${dependents.join(', ')}.`);
+        else if (plan.installed.length > 0) {
+            swapped.push({
+                name,
+                replacements: plan.installed,
+            });
+        } else purgeable.push(name);
+    }
+
+    // Retried once the rest are chosen: purged together with the package that depends on it, as apport-core-dump-handler with apport, nothing takes its place.
+    for (const { name, replacements } of swapped) {
+        const plan = await simulatePurgePlan([
+            ...purgeable,
+            name,
+        ]);
+
+        if (plan.installed.length === 0 && plan.purged.every((purged) => names.includes(purged))) purgeable.push(name);
+        else logger.warn(`${name} is kept: removing it would install ${replacements.join(', ')} in its place.`);
     }
 
     return purgeable;
@@ -172,10 +195,17 @@ export async function setDebconfSelections(selections: string) {
 }
 
 /** What purgePackages with the same options would purge. */
-export async function simulatePurge(names: readonly string[], { autoremove }: PurgeOptions = {}) {
+export async function simulatePurge(names: readonly string[], options: PurgeOptions = {}) {
+    return (await simulatePurgePlan(names, options)).purged;
+}
+
+async function simulatePurgePlan(names: readonly string[], { autoremove }: PurgeOptions = {}) {
     // eslint-disable-next-line scripts-kit/restricted-syntax -- This is the wrapper the rule points to.
     const { stdout } = await runParsed`apt-get -s purge ${autoremove ? ['--autoremove'] : []} ${names}`;
-    return [...stdout.matchAll(/^Purg (\S+)/gm)].map((match) => match[1]!);
+    return {
+        installed: [...stdout.matchAll(/^Inst (\S+)/gm)].map((match) => match[1]!),
+        purged: [...stdout.matchAll(/^Purg (\S+)/gm)].map((match) => match[1]!),
+    };
 }
 
 /** A failed source fails here; otherwise the next install would silently use stale or distribution packages. */
