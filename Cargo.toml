@@ -105,7 +105,7 @@ missing_crate_level_docs = "allow"
 # =============================================================================
 
 [workspace.dependencies]
-wsio-core = { path = "./crates/wsio-core", version = "2.0.0" }
+wsio-core = { path = "./crates/wsio-core", version = "2.0.1" }
 
 # =============================================================================
 # Profiles

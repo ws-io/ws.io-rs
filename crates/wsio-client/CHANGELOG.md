@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.1.0 - 2026-12-12T13:33:34Z
+
+[compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-client-v1.0.2...wsio-client-v1.1.0)
+
+### 🏡 Chore
+
+- upgrade deps ([dea06a8](https://github.com/ws-io/ws.io-rs/commit/dea06a86868f6d3ecb8e4c812f5c25eefe783e59))
+- upgrade deps ([d3229ba](https://github.com/ws-io/ws.io-rs/commit/d3229bae78706b2bef3791fef628cfb8719334ee))
+- upgrade deps and sync crate manifests with the template ([9dc52a7](https://github.com/ws-io/ws.io-rs/commit/9dc52a730f4ab9f75b441ef7cbb6b858bb760551))
+- upgrade deps ([9255568](https://github.com/ws-io/ws.io-rs/commit/9255568ca9752841ac303b9110a2dcbdfb9db800))
+- upgrade deps ([11f0b84](https://github.com/ws-io/ws.io-rs/commit/11f0b84db77a0dbff338bcce9572b849ae098f2b))
+
+### 💅 Refactors
+
+- *(client)* call the connect functions by full path instead of cfg-gated imports ([4ac07bc](https://github.com/ws-io/ws.io-rs/commit/4ac07bc31d07e42db2bc64a15c5b62ba51d58343))
+
+### 🚀 Enhancements
+
+- *(client)* add tls-rustls feature and custom TLS connector ([d68f943](https://github.com/ws-io/ws.io-rs/commit/d68f9431c30a3e6093ad4d8a306f8c59da18c9d5))
+
 ## 1.0.2 - 2026-12-01T07:49:37Z
 
 [compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-client-v1.0.1...wsio-client-v1.0.2)

@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.0.3 - 2026-12-12T13:33:34Z
+
+[compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-server-v1.0.2...wsio-server-v1.0.3)
+
+### 🏡 Chore
+
+- upgrade deps ([dea06a8](https://github.com/ws-io/ws.io-rs/commit/dea06a86868f6d3ecb8e4c812f5c25eefe783e59))
+- upgrade deps ([d3229ba](https://github.com/ws-io/ws.io-rs/commit/d3229bae78706b2bef3791fef628cfb8719334ee))
+- upgrade deps and sync crate manifests with the template ([9dc52a7](https://github.com/ws-io/ws.io-rs/commit/9dc52a730f4ab9f75b441ef7cbb6b858bb760551))
+- upgrade deps ([9255568](https://github.com/ws-io/ws.io-rs/commit/9255568ca9752841ac303b9110a2dcbdfb9db800))
+- upgrade deps ([11f0b84](https://github.com/ws-io/ws.io-rs/commit/11f0b84db77a0dbff338bcce9572b849ae098f2b))
+
 ## 1.0.2 - 2026-12-01T07:49:37Z
 
 [compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-server-v1.0.1...wsio-server-v1.0.2)
