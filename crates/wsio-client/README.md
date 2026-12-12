@@ -22,12 +22,13 @@ No features are enabled by default.
 
 | Feature | Enables |
 | --- | --- |
-| `full` | Every feature below except `tracing`, `tls-native`, and `tls-rustls-native` |
+| `full` | Every feature below except `tracing`, `tls-native`, `tls-rustls`, and `tls-rustls-native` |
 | `packet-codec-cbor` | CBOR codec (MessagePack is always available and the default) |
 | `packet-codec-postcard` | Postcard codec |
 | `packet-transformer-lz4` | LZ4 packet compression |
 | `packet-transformer-zstd` | Zstandard packet compression |
 | `tls-native` | `wss://` with native-tls |
+| `tls-rustls` | `wss://` with rustls and no root certificates; pass a configuration to `tls_connector` |
 | `tls-rustls-native` | `wss://` with rustls and native root certificates |
 | `tls-rustls-webpki` | `wss://` with rustls and webpki root certificates |
 | `tracing` | `tracing` instrumentation |

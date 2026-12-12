@@ -84,6 +84,7 @@ packet-codec-postcard = ["wsio-core/packet-codec-postcard"]
 packet-transformer-lz4 = ["wsio-core/packet-transformer-lz4"]
 packet-transformer-zstd = ["wsio-core/packet-transformer-zstd"]
 tls-native = ["tokio-tungstenite/native-tls"]
+tls-rustls = ["tokio-tungstenite/__rustls-tls"]
 tls-rustls-native = ["tokio-tungstenite/rustls-tls-native-roots"]
 tls-rustls-webpki = ["tokio-tungstenite/rustls-tls-webpki-roots"]
 tracing = [

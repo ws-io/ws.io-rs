@@ -7,6 +7,13 @@ use serde::{
     Serialize,
     de::DeserializeOwned,
 };
+#[cfg(any(
+    feature = "tls-native",
+    feature = "tls-rustls",
+    feature = "tls-rustls-native",
+    feature = "tls-rustls-webpki",
+))]
+pub use tokio_tungstenite::Connector;
 use tokio_tungstenite::tungstenite::{
     http::Request,
     protocol::WebSocketConfig,
@@ -72,6 +79,7 @@ impl WsIoClientBuilder {
 
         let tls_enabled = cfg!(any(
             feature = "tls-native",
+            feature = "tls-rustls",
             feature = "tls-rustls-native",
             feature = "tls-rustls-webpki",
         ));
@@ -114,6 +122,13 @@ impl WsIoClientBuilder {
                 max_reconnect_delay: None,
                 reconnect_delay: Duration::from_secs(1),
                 request_modifier: None,
+                #[cfg(any(
+                    feature = "tls-native",
+                    feature = "tls-rustls",
+                    feature = "tls-rustls-native",
+                    feature = "tls-rustls-webpki",
+                ))]
+                tls_connector: None,
                 websocket_config: default_websocket_config(),
             },
             connect_url: url,
@@ -121,6 +136,16 @@ impl WsIoClientBuilder {
     }
 
     pub fn build(self) -> WsIoResult<WsIoClient> {
+        #[cfg(all(
+            feature = "tls-rustls",
+            not(any(feature = "tls-native", feature = "tls-rustls-native", feature = "tls-rustls-webpki",))
+        ))]
+        if self.connect_url.scheme() == "wss" && self.config.tls_connector.is_none() {
+            return Err(WsIoError::invalid_config(
+                "The tls-rustls feature has no root certificates; set a connector with tls_connector",
+            ));
+        }
+
         validate_transport_config(
             &self.config.websocket_config,
             self.config.channel_capacity,
@@ -231,6 +256,19 @@ impl WsIoClientBuilder {
         Ok(self)
     }
 
+    /// Replaces the TLS setup the enabled TLS feature would build for `wss://` URLs, e.g. to
+    /// trust a private CA.
+    #[cfg(any(
+        feature = "tls-native",
+        feature = "tls-rustls",
+        feature = "tls-rustls-native",
+        feature = "tls-rustls-webpki",
+    ))]
+    pub fn tls_connector(mut self, connector: Connector) -> Self {
+        self.config.tls_connector = Some(connector);
+        self
+    }
+
     pub fn websocket_config_mut<F: FnOnce(&mut WebSocketConfig)>(mut self, f: F) -> Self {
         f(&mut self.config.websocket_config);
         self
@@ -328,6 +366,7 @@ mod tests {
     fn builder_validates_url_scheme_namespace_and_request_path() {
         let tls_enabled = cfg!(any(
             feature = "tls-native",
+            feature = "tls-rustls",
             feature = "tls-rustls-native",
             feature = "tls-rustls-webpki",
         ));

@@ -5,6 +5,13 @@ use std::{
 
 use derive_more::Debug;
 use futures_util::future::BoxFuture;
+#[cfg(any(
+    feature = "tls-native",
+    feature = "tls-rustls",
+    feature = "tls-rustls-native",
+    feature = "tls-rustls-webpki",
+))]
+use tokio_tungstenite::Connector;
 use tokio_tungstenite::tungstenite::{
     http::Request,
     protocol::WebSocketConfig,
@@ -62,5 +69,13 @@ pub(crate) struct WsIoClientConfig {
     pub(crate) reconnect_delay: Duration,
     #[debug("{:?}", request_modifier.as_ref().map(|_| "<modifier>"))]
     pub(crate) request_modifier: Option<RequestModifier>,
+    #[cfg(any(
+        feature = "tls-native",
+        feature = "tls-rustls",
+        feature = "tls-rustls-native",
+        feature = "tls-rustls-webpki",
+    ))]
+    #[debug("{:?}", tls_connector.as_ref().map(|_| "<connector>"))]
+    pub(crate) tls_connector: Option<Connector>,
     pub(crate) websocket_config: WebSocketConfig,
 }
