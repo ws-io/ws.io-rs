@@ -24,20 +24,6 @@ use tokio::{
         timeout,
     },
 };
-#[cfg(any(
-    feature = "tls-native",
-    feature = "tls-rustls",
-    feature = "tls-rustls-native",
-    feature = "tls-rustls-webpki",
-))]
-use tokio_tungstenite::connect_async_tls_with_config;
-#[cfg(not(any(
-    feature = "tls-native",
-    feature = "tls-rustls",
-    feature = "tls-rustls-native",
-    feature = "tls-rustls-webpki",
-)))]
-use tokio_tungstenite::connect_async_with_config;
 use tokio_tungstenite::tungstenite::{
     Message,
     client::IntoClientRequest,
@@ -291,7 +277,8 @@ impl WsIoClientRuntime {
             feature = "tls-rustls-native",
             feature = "tls-rustls-webpki",
         )))]
-        let websocket_handshake = connect_async_with_config(request, Some(self.config.websocket_config), false);
+        let websocket_handshake =
+            tokio_tungstenite::connect_async_with_config(request, Some(self.config.websocket_config), false);
 
         #[cfg(any(
             feature = "tls-native",
@@ -299,7 +286,7 @@ impl WsIoClientRuntime {
             feature = "tls-rustls-native",
             feature = "tls-rustls-webpki",
         ))]
-        let websocket_handshake = connect_async_tls_with_config(
+        let websocket_handshake = tokio_tungstenite::connect_async_tls_with_config(
             request,
             Some(self.config.websocket_config),
             false,
