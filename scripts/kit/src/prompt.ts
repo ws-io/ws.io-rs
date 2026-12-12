@@ -1,3 +1,4 @@
+// eslint-disable-next-line scripts-kit/restricted-syntax -- This is the wrapper the rule points to.
 import {
     checkbox,
     confirm as confirmPrompt,
@@ -47,6 +48,7 @@ interface SelectItemsOptions {
 /** Call before the first change when choices are known only later, so that a wrong invocation, or a run with no terminal and neither -a nor names, stops before doing anything. `message` is the prompt's. */
 export function assertCanSelect(all: boolean | undefined, names: readonly string[], message: string) {
     if (all && names.length) throw new Error(`${message}: pass either -a or names, not both.`);
+    // eslint-disable-next-line scripts-kit/restricted-syntax -- This is the wrapper the rule points to.
     if (!all && !names.length && !process.stdin.isTTY) throw new Error(`${message}: no terminal to ask on; pass -a or names.`);
 }
 
@@ -58,6 +60,7 @@ export async function assertConfirmed(options: ConfirmOptions) {
  * Call before the first change of a script that will ask, so that a run with no terminal stops before doing anything. `hint` says what to do instead, such as "pass --yes to remove the user". With `yes`, as --yes, nothing will be asked and any run passes.
  */
 export function assertInteractive(hint: string, yes?: boolean) {
+    // eslint-disable-next-line scripts-kit/restricted-syntax -- This is the wrapper the rule points to.
     if (!yes && !process.stdin.isTTY) throw new Error(`No terminal to ask on; ${hint}.`);
 }
 
