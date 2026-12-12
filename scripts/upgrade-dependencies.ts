@@ -9,14 +9,12 @@ import {
 } from '@kikiutils/scripts-kit/exec';
 import { logger } from '@kikiutils/scripts-kit/logger';
 
-interface CargoMetadata {
-    packages: Array<{
-        dependencies: Array<{
-            name: string;
-            rename: null | string;
-            req: string;
-            source: null | string;
-        }>;
+interface CargoPackage {
+    dependencies: Array<{
+        name: string;
+        rename: null | string;
+        req: string;
+        source: null | string;
     }>;
 }
 
@@ -91,6 +89,11 @@ function parseVersion(version: string) {
     return version.split('+')[0]!.split('.').map(Number);
 }
 
+async function readCargoPackages() {
+    const { stdout } = await runParsed({ cwd: rootDir.value })`cargo metadata --no-deps --format-version 1`;
+    return (JSON.parse(stdout) as { packages: CargoPackage[] }).packages;
+}
+
 async function readLockedVersions() {
     const text = await rootDir.join('Cargo.lock').readFileIfExists('utf8');
     const locked = new Map<string, string[]>();
@@ -130,10 +133,9 @@ async function readMinPublishAge() {
 }
 
 /** Returns the lowest version each crates.io requirement already allows, keyed by crate name. */
-async function readRequirementFloors() {
-    const { stdout } = await runParsed({ cwd: rootDir.value })`cargo metadata --no-deps --format-version 1`;
+function readRequirementFloors(packages: CargoPackage[]) {
     const floors = new Map<string, string>();
-    for (const { dependencies } of (JSON.parse(stdout) as CargoMetadata).packages) {
+    for (const { dependencies } of packages) {
         for (const {
             name,
             rename,
@@ -152,9 +154,9 @@ async function readRequirementFloors() {
 }
 
 /** cargo upgrade ignores registry.global-min-publish-age (cargo-edit#977), so each crate is pinned to its newest eligible version. */
-async function resolveUpgradeTargets() {
+async function resolveUpgradeTargets(packages: CargoPackage[]) {
     const cutoff = Date.now() - await readMinPublishAge();
-    const floors = await readRequirementFloors();
+    const floors = readRequirementFloors(packages);
     const locked = await readLockedVersions();
     const names = [...floors.keys()];
     const targets: string[] = [];
@@ -171,11 +173,17 @@ async function resolveUpgradeTargets() {
     return targets;
 }
 
-// Bun first: an empty Cargo workspace, such as a fresh template, makes cargo update fail.
 await inherited`sh scripts/kit/run.sh update --latest`;
-const targets = await resolveUpgradeTargets();
-// Without --package, cargo upgrade would raise every requirement regardless of publish age.
-if (targets.length) await inherited`cargo upgrade -i allow ${targets}`;
-await inherited`cargo update`;
+const cargoPackages = await readCargoPackages();
+// A workspace without packages, such as a fresh template, has nothing to upgrade, and cargo update refuses to create its lockfile.
+if (cargoPackages.length) {
+    const targets = await resolveUpgradeTargets(cargoPackages);
+    // Without --package, cargo upgrade would raise every requirement regardless of publish age.
+    if (targets.length) await inherited`cargo upgrade -i allow ${targets}`;
+    await inherited`cargo update`;
+} else {
+    logger.info('Skipped the Cargo upgrade: the workspace has no packages');
+}
+
 await inherited`bash ./modify-files-permissions.sh`;
 logger.success('Upgraded dependencies');
