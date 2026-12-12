@@ -6,6 +6,7 @@ import { kitPathsImport } from './rules/kit-paths-import.mjs';
 import { moduleDefinitionsOnly } from './rules/module-definitions-only.mjs';
 import { noEntryImports } from './rules/no-entry-imports.mjs';
 import { pathNames } from './rules/path-names.mjs';
+import { readFileIfExists } from './rules/read-file-if-exists.mjs';
 import { restrictedSyntax } from './rules/restricted-syntax/index.mjs';
 
 /** @type {import('eslint').ESLint.Plugin} */
@@ -19,6 +20,7 @@ export const plugin = {
         'module-definitions-only': moduleDefinitionsOnly,
         'no-entry-imports': noEntryImports,
         'path-names': pathNames,
+        'read-file-if-exists': readFileIfExists,
         'restricted-syntax': restrictedSyntax,
     },
 };

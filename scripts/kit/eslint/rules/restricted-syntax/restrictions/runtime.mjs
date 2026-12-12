@@ -49,6 +49,28 @@ export const runtimeRestrictions = [
         selector: `${fsModule} > :matches(ImportDefaultSpecifier, ImportNamespaceSpecifier, ImportSpecifier[imported.name="default"])`,
     },
     {
+        message: 'Remove a tree with Path#remove(), which is rm with force and recursive, so every script removes one way.',
+        // A recursive rm without force stays: it throws when the directory is missing. So does one with other options, such as maxRetries, which remove() does not take.
+        selector: 'CallExpression[callee.property.name="rm"] > ObjectExpression[properties.length=2]:has(> Property[key.name="force"][value.value=true]):has(> Property[key.name="recursive"][value.value=true])',
+    },
+    {
+        message: 'Create temporary directories with await using ... = await Path.mkdtempDisposable(...), which removes them when the block exits, even on a throw.',
+        selector: 'CallExpression[callee.object.name="Path"][callee.property.name="mkdtemp"]',
+    },
+    {
+        message: 'Ask with confirm or assertConfirmed, and read secrets with resolveValue({ secret: true }), from @kikiutils/scripts-kit/prompt; pass the --yes flag as yes and the variable name as env, and they stop before asking without a terminal.',
+        // input and select stay: the kit has nothing in their place.
+        selector: 'ImportDeclaration[source.value="@inquirer/prompts"]:has(> ImportSpecifier[imported.name=/^(?:confirm|password)$/])',
+    },
+    {
+        message: 'Call assertInteractive(hint, yes) from @kikiutils/scripts-kit/prompt, so every script stops the same way before asking without a terminal.',
+        // Only a throw, alone or after --yes and the like: a script that returns or takes another branch without a terminal is not about to ask.
+        selector: [
+            '> UnaryExpression.test',
+            '> LogicalExpression.test[operator="&&"] > UnaryExpression',
+        ].map((negation) => `IfStatement:matches([consequent.type="ThrowStatement"], [consequent.body.0.type="ThrowStatement"]) ${negation}[operator="!"][argument.object.object.name="process"][argument.object.property.name="stdin"][argument.property.name="isTTY"]`).join(', '),
+    },
+    {
         message: 'Request with axios, which rejects on an HTTP error; fetch does not, so its error page is read as data.',
         selector: 'CallExpression[callee.name="fetch"], MemberExpression[object.name=/^(?:Bun|globalThis)$/][property.name="fetch"]',
     },
@@ -64,7 +86,8 @@ export const runtimeRestrictions = [
         message: 'Look up a home directory with os.userInfo().homedir, or write it out; HOME still names the caller\'s under sudo -E or a preserved environment.',
         selector: [
             String.raw`ImportDeclaration[source.value=/^(?:node:)?os$/] > ImportSpecifier[imported.name="homedir"]`,
-            'MemberExpression[property.name="homedir"]:not([object.type="CallExpression"])',
+            // Called: the homedir of userInfo() is a string, which this message recommends.
+            'CallExpression > MemberExpression.callee[property.name="homedir"]',
             'MemberExpression[property.name="HOME"]:matches([object.object.name="process"], [object.object.name="Bun"])[object.property.name="env"]',
         ].join(', '),
     },
