@@ -68,8 +68,6 @@ must_use_candidate = "allow"
 similar_names = "allow"
 struct_excessive_bools = "allow"
 struct_field_names = "allow"
-# Mordant's `parallel_params` covers this with a semantic check.
-too_many_arguments = "allow"
 too_many_lines = "allow"
 used_underscore_binding = "allow"
 

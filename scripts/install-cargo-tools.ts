@@ -1,11 +1,14 @@
 // Usage: scripts/kit/run.sh scripts/install-cargo-tools.ts
 
+import { tmpdir } from 'node:os';
+
 import { Command } from '@commander-js/extra-typings';
 import { installCargoTools } from '@kikiutils/scripts-kit/cargo';
 import * as kitPaths from '@kikiutils/scripts-kit/constants/paths';
 import { run } from '@kikiutils/scripts-kit/exec';
 import { logger } from '@kikiutils/scripts-kit/logger';
 import { requireCommand } from '@kikiutils/scripts-kit/system';
+import { Path } from '@kikiutils/shared/classes/path';
 
 import { windowsMsvcTarget } from './constants/windows-msvc';
 
@@ -20,13 +23,28 @@ const prebuiltCrates = [
 // No release binaries binstall can use.
 const sourceCrates = ['cargo-edit'];
 
-// Pin Mordant and its build toolchain together; it links against rustc internals of that exact nightly.
-const mordantRev = '6cc00ea760233b179e8d443488632772cae01040';
+// Mordant lives in tools/mordant of the Bun repository, so the rev is a Bun commit.
+// Pin it with its build toolchain; it links against rustc internals of that exact nightly (tools/mordant/rust-toolchain).
+const mordantRepo = 'https://github.com/oven-sh/bun';
+const mordantRev = '7f3d7616bae5afbedafa6618e790cd612603622d';
 const mordantToolchain = 'nightly-2026-11-14';
 
 new Command()
     .description('Installs or updates the cargo subcommands used by the aliases in .cargo/config.toml and by upgrade-dependencies.sh: Dylint, cargo-llvm-cov, cargo-xwin and cargo-edit through cargo-binstall where upstream publishes binaries, and Mordant from its pinned commit.')
     .parse();
+
+async function installMordant() {
+    await run`rustup toolchain install ${mordantToolchain} --profile minimal --component llvm-tools-preview --component rustc-dev`;
+
+    // `cargo install --git` would clone the whole Bun repository (~1.8 GB); a shallow sparse fetch of tools/mordant is ~20 MB.
+    await using checkoutDir = await Path.mkdtempDisposable(`${tmpdir()}/mordant-`);
+    const git = run({ cwd: checkoutDir.value });
+    await git`git init --quiet`;
+    await git`git sparse-checkout set --no-cone /tools/mordant/`;
+    await git`git fetch --quiet --depth 1 --filter=blob:none ${mordantRepo} ${mordantRev}`;
+    await git`git checkout --quiet FETCH_HEAD`;
+    await run`cargo +${mordantToolchain} install --locked --path ${checkoutDir.join('tools/mordant').value}`;
+}
 
 // Installs the toolchains and components below.
 requireCommand('rustup', 'install Rust with rustup (https://rustup.rs) first');
@@ -47,7 +65,6 @@ logger.info(`Adding the ${windowsMsvcTarget} target...`);
 await runInRoot`rustup target add ${windowsMsvcTarget}`;
 
 logger.info('Building Mordant...');
-await run`rustup toolchain install ${mordantToolchain} --profile minimal --component llvm-tools-preview --component rustc-dev`;
-await run`cargo +${mordantToolchain} install --locked --git https://github.com/scarletindustries/mordant --rev ${mordantRev}`;
+await installMordant();
 
 logger.success('Cargo tools installed.');
