@@ -43,6 +43,8 @@ async function installMordant() {
     await git`git sparse-checkout set --no-cone /tools/mordant/`;
     await git`git fetch --quiet --depth 1 --filter=blob:none ${mordantRepo} ${mordantRev}`;
     await git`git checkout --quiet FETCH_HEAD`;
+    // Cargo asks git which files the build script depends on, and git then needs the .gitignore blobs the partial clone left out.
+    await checkoutDir.join('.git').remove();
     await run`cargo +${mordantToolchain} install --locked --path ${checkoutDir.join('tools/mordant').value}`;
 }
 
