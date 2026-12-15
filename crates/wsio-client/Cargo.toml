@@ -102,14 +102,14 @@ arc-swap = "1.9.5"
 bytes = "1.12.2"
 derive_more = { version = "2.1.1", features = ["debug"] }
 futures-util = { version = "0.3.34", default-features = false }
-kikiutils = { version = "1.3.0", features = ["atomic-enum-cell"] }
+kikiutils = { version = "1.3.1", features = ["atomic-enum-cell"] }
 num_enum = "0.7.6"
 parking_lot = "0.13.0"
 serde = "1.0.230"
 tokio = { version = "1.54.2", features = ["macros", "rt", "sync", "time"] }
 tokio-tungstenite = "0.30.0"
 tokio-util = "0.7.20"
-tracing = { version = "0.1.44", optional = true }
+tracing = { version = "0.1.45", optional = true }
 url = "2.5.9"
 wsio-core.workspace = true
 
