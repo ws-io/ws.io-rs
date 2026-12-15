@@ -141,7 +141,8 @@ impl WsIoServerNamespaceBroadcastOperator {
     }
 
     /// Encoding one Disconnect packet and queueing it to all targets share a deadline.
-    /// Encoding failure or timeout still closes the targets.
+    /// Encoding failure or timeout still closes the targets; those that missed the Disconnect
+    /// reconnect automatically.
     pub async fn disconnect(self) {
         #[cfg(feature = "tracing")]
         tracing::debug!(
