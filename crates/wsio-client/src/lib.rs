@@ -62,8 +62,10 @@ impl WsIoClient {
 
     /// Success means the event was queued for delivery.
     ///
-    /// Queued events survive automatic reconnects. Disconnecting discards them and cancels
-    /// pending encoding and queue waits.
+    /// Queued events not yet handed to a connection survive automatic reconnects; handed-off
+    /// events are lost if that connection drops before writing them. Disconnecting discards them
+    /// and cancels pending encoding and queue waits. Use [`WsIoClientSession::emit`] for events that must not
+    /// outlive their session.
     ///
     /// # Errors
     ///
@@ -98,6 +100,12 @@ impl WsIoClient {
         D: DeserializeOwned + Send + Sync + 'static,
     {
         self.0.event_registry.on(event.as_ref(), handler)
+    }
+
+    /// The ready session, if any. It may close at any time, after which its
+    /// [`WsIoClientSession::emit`] fails.
+    pub fn session(&self) -> Option<Arc<WsIoClientSession>> {
+        self.0.ready_session()
     }
 
     /// Captures the current run token at spawn time. See [`Self::cancel_token`] for its lifetime.

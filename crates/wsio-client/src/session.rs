@@ -15,6 +15,7 @@ use num_enum::{
     IntoPrimitive,
     TryFromPrimitive,
 };
+use serde::Serialize;
 use tokio::{
     select,
     time::{
@@ -32,6 +33,7 @@ use crate::{
             WsIoError,
             WsIoResult,
         },
+        event::validate_event_name,
         packet::{
             WsIoPacket,
             WsIoPacketType,
@@ -41,6 +43,7 @@ use crate::{
             PendingEvent,
             PendingEventBudget,
             PreparedInitPacket,
+            encode_event_to_message,
         },
         utils::call_catching_unwind,
     },
@@ -413,6 +416,47 @@ impl WsIoClientSession {
         WsIoClient(Arc::clone(&self.runtime))
     }
 
+    /// Unlike [`WsIoClient::emit`], the event belongs to this session: it is never delivered on a
+    /// later session, so a caller can resend its current state once the next session is ready.
+    /// It may overtake events still queued by [`WsIoClient::emit`].
+    ///
+    /// Success means the event was queued on this session's connection.
+    ///
+    /// # Errors
+    ///
+    /// The session must be ready and `event` must be nonempty. The transformed packet must fit
+    /// [`WsIoClientBuilder::max_outgoing_message_size`](crate::builder::WsIoClientBuilder::max_outgoing_message_size).
+    pub async fn emit<D: Serialize>(&self, event: impl AsRef<str>, data: Option<&D>) -> WsIoResult<()> {
+        let event = event.as_ref();
+        validate_event_name(event)?;
+        let not_ready = || WsIoError::invalid_state("emit", self.state.get());
+        if !self.is_ready() {
+            return Err(not_ready());
+        }
+
+        select! {
+            biased;
+            () = self.cancel_token.cancelled() => return Err(not_ready()),
+            result = async {
+                let config = &self.runtime.config;
+                let message = encode_event_to_message(
+                    &config.packet_codec,
+                    &config.packet_transformer,
+                    config.max_outgoing_message_size,
+                    event,
+                    data,
+                ).await?;
+
+                self.reserve_event_slot().await.ok_or_else(not_ready)?.send(message);
+                WsIoResult::Ok(())
+            } => result?,
+        }
+
+        #[cfg(feature = "tracing")]
+        tracing::trace!(event, has_data = data.is_some(), "queued client session event message");
+        Ok(())
+    }
+
     pub(super) fn reached_ready(&self) -> bool {
         // The runtime reads this after joining the read task that sets it.
         self.reached_ready.load(Ordering::Relaxed)
@@ -698,6 +742,25 @@ mod tests {
         assert_eq!(Arc::strong_count(&handler_alive), 2);
         assert!(messages.try_recv().is_err());
         assert!(session.handshake_timeout_task.lock().is_none());
+        session.cleanup().await;
+    }
+
+    #[tokio::test]
+    async fn session_emit_requires_ready_and_fails_once_the_session_closes() {
+        let (session, mut messages) = new_session(|builder| builder);
+        assert!(session.emit("e", Some(&1_u8)).await.is_err());
+
+        ready(&session, &mut messages).await;
+        session.emit("e", Some(&1_u8)).await.unwrap();
+        let packet = decode_message(&session, &messages.try_recv().unwrap()).await;
+        assert!(matches!(packet.r#type, WsIoPacketType::Event));
+        assert_eq!(packet.key.as_deref(), Some("e"));
+
+        session.emit("e", Some(&2_u8)).await.unwrap();
+        let mut blocked = Box::pin(session.emit("e", Some(&3_u8)));
+        assert!(poll!(&mut blocked).is_pending());
+        session.close();
+        assert!(timeout(TEST_TIMEOUT, blocked).await.unwrap().is_err());
         session.cleanup().await;
     }
 

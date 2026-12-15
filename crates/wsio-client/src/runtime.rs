@@ -458,6 +458,11 @@ impl WsIoClientRuntime {
     pub(crate) fn is_session_ready(&self) -> bool {
         self.session.load().as_ref().is_some_and(|session| session.is_ready())
     }
+
+    #[inline]
+    pub(crate) fn ready_session(&self) -> Option<Arc<WsIoClientSession>> {
+        self.session.load_full().filter(|session| session.is_ready())
+    }
 }
 
 fn reconnect_delay(base: Duration, max: Option<Duration>, failures: u32) -> Duration {
