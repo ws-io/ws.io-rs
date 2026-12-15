@@ -54,7 +54,7 @@ export const runtimeRestrictions = [
         selector: 'CallExpression[callee.property.name="rm"] > ObjectExpression[properties.length=2]:has(> Property[key.name="force"][value.value=true]):has(> Property[key.name="recursive"][value.value=true])',
     },
     {
-        message: 'Create temporary directories with await using ... = await Path.mkdtempDisposable(...), which removes them when the block exits, even on a throw.',
+        message: 'Create temporary directories with await using ... = await Path.mkdtempDisposable(...) in a block that ends with their use, which removes them then, even on a throw.',
         selector: 'CallExpression[callee.object.name="Path"][callee.property.name="mkdtemp"]',
     },
     {
