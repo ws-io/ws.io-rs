@@ -1,1 +1,5 @@
 allow-unwrap-in-tests = true
+disallowed-types = [
+  { path = "std::collections::HashMap", reason = "Use foldhash::HashMap; for unbounded untrusted keys, #[expect] with a reason to keep SipHash" },
+  { path = "std::collections::HashSet", reason = "Use foldhash::HashSet; for unbounded untrusted keys, #[expect] with a reason to keep SipHash" },
+]
