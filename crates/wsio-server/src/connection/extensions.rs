@@ -57,6 +57,7 @@ mod tests {
 
     use super::*;
 
+    #[must_use]
     struct LockProbe {
         extensions: Arc<ConnectionExtensions>,
         unlocked_on_drop: Arc<std::sync::Mutex<Vec<bool>>>,

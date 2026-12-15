@@ -7,6 +7,7 @@ pub struct WsIoLifecycleCompletionSlot {
     token: parking_lot::Mutex<Option<CancellationToken>>,
 }
 
+#[must_use]
 struct LifecycleOperationGuard(Arc<WsIoLifecycleCompletionSlot>);
 
 impl Drop for LifecycleOperationGuard {

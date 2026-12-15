@@ -214,6 +214,7 @@ impl BoundedPayloadWriter {
     }
 }
 
+#[must_use]
 pub(super) struct DeferredPayload<'a> {
     start: Option<usize>,
     writer: &'a mut BoundedPayloadWriter,
