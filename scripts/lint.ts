@@ -84,7 +84,12 @@ async function fixTarget(target: Target, keepUnusedImports: boolean) {
     } = await setupTarget(target);
 
     // Profile rustflags from the environment are appended to the configured ones, unlike RUSTFLAGS, which would replace the target's linker flags.
-    if (keepUnusedImports) env.CARGO_PROFILE_DEV_RUSTFLAGS = `${env.CARGO_PROFILE_DEV_RUSTFLAGS ?? ''} -Aunused_imports`.trim();
+    if (keepUnusedImports) {
+        env.CARGO_PROFILE_DEV_RUSTFLAGS = `${env.CARGO_PROFILE_DEV_RUSTFLAGS ?? ''} -Aunused_imports`.trim();
+        // Builds outside this workspace, such as Dylint's driver, do not read its `[unstable]` config.
+        env.CARGO_UNSTABLE_PROFILE_RUSTFLAGS = 'true';
+    }
+
     const cargo = runInherited({
         cwd: rootDir,
         env,
