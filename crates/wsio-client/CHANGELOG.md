@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.2.0 - 2026-12-15T19:12:35Z
+
+[compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-client-v1.1.0...wsio-client-v1.2.0)
+
+### 🏡 Chore
+
+- upgrade deps ([9434f4f](https://github.com/ws-io/ws.io-rs/commit/9434f4f9ea277349620b5bf1b8cc1a4951ffc2ee))
+
+### 🚀 Enhancements
+
+- *(client)* add session-scoped emit ([9fd596d](https://github.com/ws-io/ws.io-rs/commit/9fd596dcf539d0f403f0e2c509bcc5005a2da5d0))
+
 ## 1.1.0 - 2026-12-12T13:33:34Z
 
 [compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-client-v1.0.2...wsio-client-v1.1.0)

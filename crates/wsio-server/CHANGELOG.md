@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.0.4 - 2026-12-15T19:12:35Z
+
+[compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-server-v1.0.3...wsio-server-v1.0.4)
+
+### 🎨 Styles
+
+- satisfy module-layout and must_use lints ([4cfd07b](https://github.com/ws-io/ws.io-rs/commit/4cfd07bb8cec6b299fc22a701af65625be35c0b7))
+
+### 🏡 Chore
+
+- upgrade deps ([9434f4f](https://github.com/ws-io/ws.io-rs/commit/9434f4f9ea277349620b5bf1b8cc1a4951ffc2ee))
+
+### 📖 Documentation
+
+- *(server)* note that clients missing a broadcast Disconnect reconnect ([732a6ac](https://github.com/ws-io/ws.io-rs/commit/732a6ac4099dd6b9805db06041ef18ec5987fe47))
+
 ## 1.0.3 - 2026-12-12T13:33:34Z
 
 [compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-server-v1.0.2...wsio-server-v1.0.3)
