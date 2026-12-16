@@ -9,8 +9,8 @@ profile-rustflags = true
 [alias]
 # Compiler wrappers that remap $HOME (e.g. kache) make dependency paths miss cargo-llvm-cov's default
 # ignore, so expanded dependency macros would show up in the report.
-coverage = "llvm-cov --all-features --color always --ignore-filename-regex=/\\.cargo/(registry|git)/ --quiet"
-coverage-generate = "llvm-cov --all-features --ignore-filename-regex=/\\.cargo/(registry|git)/ --lcov --output-path ./lcov.info --quiet"
+coverage = "llvm-cov --all-features --branch --color always --ignore-filename-regex=/\\.cargo/(registry|git)/ --quiet"
+coverage-generate = "llvm-cov --all-features --branch --ignore-filename-regex=/\\.cargo/(registry|git)/ --lcov --output-path ./lcov.info --quiet"
 # Dylint checks; install cargo-dylint and dylint-link before use.
 dlint = "dylint --all --workspace -- --all-features --all-targets --message-format=short --quiet"
 dlint-fix = "dylint --all --workspace --fix -- --all-features --all-targets --message-format=short --quiet"
