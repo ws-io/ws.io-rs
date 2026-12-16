@@ -99,7 +99,7 @@ bytes = { version = "1.12.2", features = ["serde"] }
 ciborium = { version = "0.2.2", optional = true }
 ciborium-ll = { version = "0.2.2", optional = true }
 derive_more = { version = "2.1.1", features = ["debug"] }
-erased-serde = "0.4.11"
+erased-serde = "0.4.12"
 foldhash = "0.2.0"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 lz4_flex = { version = "0.14.2", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"], optional = true }
