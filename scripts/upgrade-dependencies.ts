@@ -124,7 +124,11 @@ async function readMinPublishAge() {
         reject: false,
     })`cargo -Zunstable-options config get --format json-value registry.global-min-publish-age`;
 
-    if (result.failed) return 0;
+    if (result.failed) {
+        if (result.stderr.includes('is not set')) return 0;
+        throw new Error(`Failed to read registry.global-min-publish-age:\n${result.stderr}`);
+    }
+
     const text = JSON.parse(result.stdout) as string;
     const match = /^\s*(\d+)\s*([a-z]+?)s?\s*$/.exec(text);
     const unitSeconds = match && ageUnitSeconds[match[2]!];
