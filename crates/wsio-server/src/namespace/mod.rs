@@ -606,7 +606,10 @@ mod tests {
                 assert_eq!(namespace.path(), expected);
                 for lookup in variants {
                     assert!(Arc::ptr_eq(&namespace, &server.of(lookup).unwrap()));
-                    assert!(server.new_namespace_builder(lookup).register().is_err());
+                    assert!(matches!(
+                        server.new_namespace_builder(lookup).register(),
+                        Err(WsIoError::InvalidConfig { .. })
+                    ));
                 }
 
                 assert_eq!(server.namespace_count(), 1);
@@ -621,6 +624,11 @@ mod tests {
 
         let namespace = server.new_namespace_builder("/test").register().unwrap();
         for invalid in ["/test/.", "/test//.", "./test", "/test/../test", "/%74est", "/test\0"] {
+            assert!(matches!(
+                server.new_namespace_builder(invalid).register(),
+                Err(WsIoError::InvalidConfig { .. })
+            ));
+
             assert!(server.of(invalid).is_none(), "{invalid:?}");
             server.remove_namespace(invalid).await;
             assert!(Arc::ptr_eq(&namespace, &server.of("/test").unwrap()), "{invalid:?}");
@@ -746,7 +754,13 @@ mod tests {
         .unwrap();
 
         assert!(poll!(&mut shutdown).is_pending());
-        assert!(server.new_namespace_builder("/late").register().is_err());
+        assert!(matches!(
+            server.new_namespace_builder("/late").register(),
+            Err(WsIoError::InvalidState {
+                action: "register namespace",
+                ..
+            })
+        ));
 
         release_close.cancel();
         timeout(TEST_TIMEOUT, shutdown).await.unwrap();
@@ -919,6 +933,45 @@ mod tests {
         let end = timeout(TEST_TIMEOUT, client.next()).await.unwrap();
         assert!(end.is_none(), "{end:?}");
         assert_eq!(timeout(TEST_TIMEOUT, closed_rx.recv()).await.unwrap(), Some((true, 0)));
+        drop(client);
+        timeout(TEST_TIMEOUT, http_task).await.unwrap().unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn heartbeats_refresh_the_idle_timeout_until_the_peer_goes_silent() {
+        let idle_timeout = Duration::from_secs(10);
+        let server = WsIoServer::builder()
+            .connection_idle_timeout(idle_timeout)
+            .build()
+            .unwrap();
+
+        let namespace = server
+            .new_namespace_builder("/test")
+            .packet_codec(WsIoPacketCodec::Msgpack)
+            .register()
+            .unwrap();
+
+        let (mut client, http_task) = connect_client(&server).await;
+        timeout(TEST_TIMEOUT, client.next()).await.unwrap().unwrap().unwrap();
+        let init = WsIoPacketCodec::Msgpack.encode(&WsIoPacket::new_init(None)).unwrap();
+        client.send(Message::Binary(init)).await.unwrap();
+        timeout(TEST_TIMEOUT, client.next()).await.unwrap().unwrap().unwrap();
+        for _ in 0..3 {
+            tokio::time::sleep(idle_timeout * 3 / 5).await;
+            client.send(Message::Binary(Bytes::from_static(&[0x01]))).await.unwrap();
+        }
+
+        assert_eq!(namespace.connection_count(), 1);
+        let silent_since = tokio::time::Instant::now();
+        let close = timeout(idle_timeout * 2, client.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+
+        assert!(matches!(close, Message::Close(_)), "{close:?}");
+        assert_eq!(silent_since.elapsed(), idle_timeout);
+
         drop(client);
         timeout(TEST_TIMEOUT, http_task).await.unwrap().unwrap();
     }

@@ -89,7 +89,7 @@ pub enum WsIoPacketCodec {
 }
 
 impl WsIoPacketCodec {
-    /// Msgpack, postcard and definite-length CBOR packets can share `bytes`' allocation.
+    /// `MessagePack`, Postcard and definite-length CBOR payloads can retain the input allocation.
     pub fn decode(&self, bytes: &Bytes) -> WsIoResult<WsIoPacket> {
         let BorrowedInnerPacket(r#type, key, data) = match self {
             #[cfg(feature = "packet-codec-cbor")]
@@ -477,9 +477,41 @@ mod tests {
                 assert_eq!(decoded.key, packet.key);
                 assert_eq!(decoded.data, packet.data);
             }
+        }
+    }
 
-            assert_eq!(codec.encode_data(&7_u8).unwrap().as_ref(), &[7]);
-            assert_eq!(codec.decode_data::<u8>(&[7]).unwrap(), 7);
+    #[test]
+    fn struct_payloads_use_the_documented_layout_on_every_encode_path() {
+        #[derive(Serialize)]
+        struct Payload {
+            a: u8,
+        }
+
+        let payload = Payload { a: 7 };
+        let limit = PacketEncodeLimit::Outgoing(64);
+        for EventWireFixtures { codec, .. } in event_wire_fixtures() {
+            let expected: &[u8] = match codec {
+                WsIoPacketCodec::Msgpack => &[0x81, 0xa1, b'a', 7],
+                #[cfg(feature = "packet-codec-cbor")]
+                WsIoPacketCodec::Cbor => &[0xa1, 0x61, b'a', 7],
+                #[cfg(feature = "packet-codec-postcard")]
+                WsIoPacketCodec::Postcard => &[7],
+                WsIoPacketCodec::Custom(_) => unreachable!("fixtures cover built-in codecs only"),
+            };
+
+            assert_eq!(codec.encode_data(&payload).unwrap().as_ref(), expected, "{codec:?}");
+            assert_eq!(
+                codec.encode_init_payload(&payload, limit).unwrap().unwrap().as_ref(),
+                expected,
+                "{codec:?}"
+            );
+
+            let event = codec.encode_builtin_event("e", Some(&payload), limit).unwrap().unwrap();
+            assert_eq!(
+                codec.decode(&event).unwrap().data.as_deref(),
+                Some(expected),
+                "{codec:?}"
+            );
         }
     }
 
@@ -531,6 +563,30 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "packet-codec-cbor")]
+    #[test]
+    fn cbor_rejects_length_headers_beyond_the_input() {
+        const HUGE: [u8; 8] = [0xff; 8];
+
+        for wire in [
+            [&[0x83, 1, 0x7b][..], &HUGE, b"e"].concat(),
+            vec![0x83, 1, 0x62, b'e'],
+            [&[0x83, 1, 0x61, b'e', 0x5b][..], &HUGE, b"x"].concat(),
+            vec![0x83, 1, 0x61, b'e', 0x42, b'x'],
+        ] {
+            assert!(
+                matches!(
+                    WsIoPacketCodec::Cbor.decode(&wire.clone().into()),
+                    Err(WsIoError::Codec {
+                        operation: WsIoCodecOperation::Decode,
+                        ..
+                    })
+                ),
+                "{wire:?}"
+            );
+        }
+    }
+
     #[test]
     fn malformed_packets_and_every_truncated_fixture_are_rejected() {
         for EventWireFixtures {
@@ -540,16 +596,30 @@ mod tests {
             empty,
         } in event_wire_fixtures()
         {
+            let assert_decode_error = |wire: Bytes| {
+                assert!(
+                    matches!(
+                        codec.decode(&wire),
+                        Err(WsIoError::Codec {
+                            operation: WsIoCodecOperation::Decode,
+                            ..
+                        })
+                    ),
+                    "{codec:?}, {wire:?}"
+                );
+            };
+
             for fixture in [absent, empty] {
                 for end in 0..fixture.len() {
-                    assert!(
-                        codec.decode(&Bytes::from_static(&fixture[..end])).is_err(),
-                        "{codec:?}, prefix {end}"
-                    );
+                    assert_decode_error(Bytes::from_static(&fixture[..end]));
                 }
             }
 
-            assert!(codec.decode(&Bytes::from_static(&[0xff])).is_err());
+            assert_decode_error(Bytes::from_static(&[0xff]));
+            let mut invalid_key = absent.to_vec();
+            invalid_key[absent.len() - 2] = 0xff;
+            assert_decode_error(invalid_key.into());
+
             assert!(matches!(
                 codec.decode_data::<u64>(&[]),
                 Err(WsIoError::Codec {
@@ -568,7 +638,7 @@ mod tests {
 
             let mut invalid_type = absent.to_vec();
             invalid_type[kind_offset] = 7;
-            assert!(codec.decode(&invalid_type.into()).is_err());
+            assert_decode_error(invalid_type.into());
         }
     }
 
@@ -607,8 +677,20 @@ mod tests {
         let decoded = codec.decode(&codec.encode(&packet).unwrap()).unwrap();
         assert_eq!(decoded.key, packet.key);
         assert_eq!(codec.decode_data::<u8>(&decoded.data.unwrap()).unwrap(), 7);
-        assert!(codec.decode_data::<String>(&[7]).is_err());
+        assert!(matches!(
+            codec.decode_data::<String>(&[7]),
+            Err(WsIoError::Codec {
+                operation: WsIoCodecOperation::DecodeData,
+                ..
+            })
+        ));
+
         let codec = WsIoPacketCodec::Custom(Arc::new(ScalarCustomCodec { fail: true }));
+        assert!(matches!(
+            WsIoPacket::from_event_data("", Some(&7_u8), &codec),
+            Err(WsIoError::EmptyEventName)
+        ));
+
         for (result, expected_operation, expected_source) in [
             (
                 codec.encode(&packet).map(drop),

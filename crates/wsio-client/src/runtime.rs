@@ -524,7 +524,6 @@ mod tests {
         test_support::TEST_TIMEOUT,
     };
 
-    /// Reports a receiver that closes when the pending Event encoding future is dropped.
     struct StalledEventTransformer {
         started_tx: tokio::sync::mpsc::UnboundedSender<tokio::sync::mpsc::UnboundedReceiver<()>>,
     }
@@ -792,7 +791,17 @@ mod tests {
             .await
             .unwrap();
 
+        let mut restarted = accept(&listener).await;
+        send_packet(&mut restarted, &client, &WsIoPacket::new_init(None)).await;
+        recv_packet(&mut restarted, &client).await;
+        send_packet(&mut restarted, &client, &WsIoPacket::new_ready()).await;
         client.emit::<()>("after_restart", None).await.unwrap();
+        assert_eq!(
+            recv_packet(&mut restarted, &client).await.key.as_deref(),
+            Some("after_restart")
+        );
+
+        drop(restarted);
         drop(listener);
         timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
         timeout(TEST_TIMEOUT, drain).await.unwrap().unwrap();
@@ -809,10 +818,17 @@ mod tests {
         drop(disconnect);
 
         timeout(TEST_TIMEOUT, stopping.cancelled()).await.unwrap();
-        assert!(client.emit::<()>("stopped", None).await.is_err());
+        assert!(matches!(
+            client.emit::<()>("stopped", None).await,
+            Err(WsIoError::InvalidState { action: "emit", state }) if state == "not running"
+        ));
+
         timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
-        assert!(client.emit::<()>("restarted", None).await.is_ok());
+        let restarted = client.cancel_token();
+        assert!(!restarted.is_cancelled());
+        client.emit::<()>("restarted", None).await.unwrap();
         timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
+        assert!(restarted.is_cancelled());
     }
 
     #[tokio::test]
@@ -848,9 +864,12 @@ mod tests {
 
         timeout(TEST_TIMEOUT, client.cancel_token().cancelled()).await.unwrap();
 
-        // Joins the disconnect started by the packet.
         timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
-        assert!(client.emit::<()>("after", None).await.is_err());
+        assert!(matches!(
+            client.emit::<()>("after", None).await,
+            Err(WsIoError::InvalidState { action: "emit", state }) if state == "not running"
+        ));
+
         assert!(timeout(TEST_TIMEOUT, drain).await.unwrap().unwrap());
     }
 
@@ -876,6 +895,10 @@ mod tests {
             Some("before_close")
         );
 
+        let original = client.session().unwrap();
+        timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
+        assert!(Arc::ptr_eq(&original, &client.session().unwrap()));
+
         timeout(TEST_TIMEOUT, server.send(Message::Close(None)))
             .await
             .unwrap()
@@ -885,6 +908,7 @@ mod tests {
         let reply = timeout(TEST_TIMEOUT, server.next()).await.unwrap().unwrap().unwrap();
         assert!(matches!(reply, Message::Close(_)), "{reply:?}");
         assert!(!client.is_session_ready());
+        assert!(client.session().is_none());
         timeout(TEST_TIMEOUT, client.emit::<()>("after_close", None))
             .await
             .unwrap()
@@ -899,6 +923,18 @@ mod tests {
         assert_eq!(
             recv_packet(&mut replacement, &client).await.key.as_deref(),
             Some("after_close")
+        );
+
+        assert!(matches!(
+            original.emit::<()>("stale", None).await,
+            Err(WsIoError::InvalidState { action: "emit", .. })
+        ));
+
+        let current = client.session().unwrap();
+        current.emit::<()>("current", None).await.unwrap();
+        assert_eq!(
+            recv_packet(&mut replacement, &client).await.key.as_deref(),
+            Some("current")
         );
 
         drop(replacement);
@@ -926,12 +962,12 @@ mod tests {
 
         timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
         timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
-        assert!(
+        assert!(matches!(
             timeout(TEST_TIMEOUT, pending_emit)
                 .await
-                .expect("old emit must not wait for its transformer after disconnect")
-                .is_err()
-        );
+                .expect("old emit must not wait for its transformer after disconnect"),
+            Err(WsIoError::InvalidState { action: "emit", state }) if state == "disconnected"
+        ));
 
         assert_eq!(
             event_alive_rx.try_recv(),
@@ -960,7 +996,10 @@ mod tests {
         timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
 
         // Resume the old producer only after the next lifecycle has started.
-        assert!(timeout(TEST_TIMEOUT, pending_emit).await.unwrap().is_err());
+        assert!(matches!(
+            timeout(TEST_TIMEOUT, pending_emit).await.unwrap(),
+            Err(WsIoError::InvalidState { action: "emit", state }) if state == "disconnected"
+        ));
 
         // The new forwarder and queue must have room for two fresh events, not old buffered work.
         for event in ["new-held", "new-queued"] {

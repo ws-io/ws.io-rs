@@ -141,8 +141,8 @@ impl WsIoServerNamespaceBroadcastOperator {
     }
 
     /// Encoding one Disconnect packet and queueing it to all targets share a deadline.
-    /// Encoding failure or timeout still closes the targets; those that missed the Disconnect
-    /// reconnect automatically.
+    /// Encoding failure or timeout still closes the targets. Clients that miss the Disconnect
+    /// can reconnect automatically.
     pub async fn disconnect(self) {
         #[cfg(feature = "tracing")]
         tracing::debug!(
@@ -312,6 +312,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stopped_server_and_namespace_reject_broadcasts_without_targets() {
+        let server = WsIoServer::builder().build().unwrap();
+        let namespace = server.new_namespace_builder("/test").register().unwrap();
+        server.remove_namespace("/test").await;
+        assert!(matches!(
+            namespace.emit::<()>("e", None).await,
+            Err(WsIoError::InvalidState { action: "emit", .. })
+        ));
+
+        server.shutdown().await;
+        assert!(matches!(
+            server.emit::<()>("e", None).await,
+            Err(WsIoError::InvalidState { action: "emit", .. })
+        ));
+    }
+
+    #[tokio::test]
     async fn room_union_exclusion_and_delivery_are_exactly_once_per_target() {
         let server = WsIoServer::builder().build().unwrap();
         let namespace = server.new_namespace_builder("/test").register().unwrap();
@@ -329,6 +346,8 @@ mod tests {
             ),
             (namespace.to(std::iter::empty::<&str>()), all_ids.as_slice()),
             (namespace.except(["blue"]), &[second.id()]),
+            (first.to(["red"]), &[second.id()]),
+            (second.except(["excluded"]), &[first.id()]),
             (namespace.to(["red", "blue", "red"]), all_ids.as_slice()),
             (
                 namespace
@@ -396,7 +415,11 @@ mod tests {
                     );
                 }
 
-                assert!(messages.try_recv().is_err(), "unexpected or duplicate delivery to {id}");
+                assert_eq!(
+                    messages.try_recv(),
+                    Err(tokio::sync::mpsc::error::TryRecvError::Empty),
+                    "unexpected or duplicate delivery to {id}"
+                );
             }
         }
 
@@ -440,8 +463,60 @@ mod tests {
             Some("second")
         );
 
-        assert!(messages.try_recv().is_err());
+        assert_eq!(messages.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty));
         connection.cleanup().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn disconnect_closes_full_targets_and_queues_disconnect_for_writable_targets() {
+        let server = WsIoServer::builder()
+            .channel_capacity(1)
+            .disconnect_timeout(Duration::from_millis(125))
+            .build()
+            .unwrap();
+
+        let namespace = server.new_namespace_builder("/test").register().unwrap();
+        let (full, mut pending) = ready_connection(&namespace).await;
+        let (writable, mut messages) = ready_connection(&namespace).await;
+        full.emit::<()>("queued", None).await.unwrap();
+
+        let start = tokio::time::Instant::now();
+        timeout(TEST_TIMEOUT, namespace.disconnect_all()).await.unwrap();
+        assert_eq!(start.elapsed(), Duration::from_millis(125));
+        assert!(!full.is_ready());
+        assert!(!writable.is_ready());
+        let codec = &namespace.config.settings.packet_codec;
+        let queued = codec.decode(&pending.try_recv().unwrap().into_data()).unwrap();
+        assert_eq!(queued.key.as_deref(), Some("queued"));
+        let packet = codec.decode(&messages.try_recv().unwrap().into_data()).unwrap();
+        assert!(matches!(packet.r#type, WsIoPacketType::Disconnect));
+        full.cleanup().await;
+        writable.cleanup().await;
+    }
+
+    #[tokio::test]
+    async fn disconnect_without_a_representable_deadline_still_queues_disconnect() {
+        let server = WsIoServer::builder().disconnect_timeout(Duration::MAX).build().unwrap();
+
+        let namespace = server.new_namespace_builder("/test").register().unwrap();
+        let codec = &namespace.config.settings.packet_codec;
+        for broadcast in [false, true] {
+            let (connection, mut messages) = ready_connection(&namespace).await;
+            if broadcast {
+                timeout(TEST_TIMEOUT, namespace.disconnect_all()).await.unwrap();
+            } else {
+                timeout(TEST_TIMEOUT, connection.disconnect()).await.unwrap();
+            }
+
+            assert!(!connection.is_ready(), "broadcast: {broadcast}");
+            let packet = codec.decode(&messages.try_recv().unwrap().into_data()).unwrap();
+            assert!(
+                matches!(packet.r#type, WsIoPacketType::Disconnect),
+                "broadcast: {broadcast}"
+            );
+
+            connection.cleanup().await;
+        }
     }
 
     #[tokio::test(start_paused = true)]

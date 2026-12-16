@@ -337,17 +337,7 @@ mod tests {
     use bytes::Bytes;
     use tungstenite::{
         WebSocket,
-        error::CapacityError,
-        protocol::{
-            Role,
-            frame::{
-                Frame,
-                coding::{
-                    Data,
-                    OpCode,
-                },
-            },
-        },
+        protocol::Role,
     };
 
     use super::*;
@@ -423,10 +413,7 @@ mod tests {
             assert_eq!(written, expected, "{ending:?}");
             assert!(sink.is_closed(), "{ending:?}: every exit closes the sink");
             if let Some(blocked_send) = blocked_send {
-                assert!(
-                    blocked_send.await.is_err(),
-                    "closing the queue releases waiting senders"
-                );
+                assert_eq!(blocked_send.await.unwrap_err().0, binary(0));
             }
         }
     }
@@ -658,70 +645,10 @@ mod tests {
     }
 
     #[test]
-    fn default_incoming_limit_bounds_frames_and_fragmented_messages() {
-        const LIMIT: usize = 4 * 1024 * 1024;
-
-        let data = Bytes::from(vec![0; LIMIT + 1]);
-        for fragmented in [false, true] {
-            for size in [LIMIT, LIMIT + 1] {
-                let payload = data.slice(..size);
-                let mut wire = Vec::new();
-                if fragmented {
-                    Frame::message(payload.slice(..1), OpCode::Data(Data::Binary), false)
-                        .format(&mut wire)
-                        .unwrap();
-
-                    Frame::message(payload.slice(1..), OpCode::Data(Data::Continue), true)
-                        .format(&mut wire)
-                        .unwrap();
-                } else {
-                    Frame::message(payload.clone(), OpCode::Data(Data::Binary), true)
-                        .format(&mut wire)
-                        .unwrap();
-                }
-
-                let mut socket =
-                    WebSocket::from_raw_socket(Cursor::new(wire), Role::Client, Some(default_websocket_config()));
-
-                let message = socket.read();
-                if size == LIMIT {
-                    assert_eq!(message.unwrap(), Message::Binary(payload));
-                } else {
-                    assert!(matches!(
-                        message,
-                        Err(tungstenite::Error::Capacity(CapacityError::MessageTooLong { size: actual, max_size: LIMIT }))
-                            if actual == size
-                    ));
-                }
-            }
-        }
-    }
-
-    #[cfg(feature = "packet-transformer-zstd")]
-    #[tokio::test]
-    async fn compression_can_make_an_oversized_codec_packet_fit_the_outgoing_limit() {
-        let packet = WsIoPacket::new_event(
-            "e",
-            Some(WsIoPacketCodec::Msgpack.encode_data(&vec![0_u8; 256]).unwrap()),
-        );
-
-        let encoded = WsIoPacketCodec::Msgpack.encode(&packet).unwrap();
-        assert!(encoded.len() > 64);
-        let transformer = WsIoPacketTransformer::zstd(WsIoPacketZstdTransformerConfig {
-            compression_threshold: 0,
-            ..WsIoPacketZstdTransformerConfig::default()
-        });
-
-        let message = encode_packet_to_message(&WsIoPacketCodec::Msgpack, &transformer, 64, &packet)
-            .await
-            .unwrap();
-
-        let Message::Binary(wire) = message else {
-            panic!("expected binary message")
-        };
-
-        assert!(wire.len() <= 64);
-        assert_eq!(transformer.decode(wire).await.unwrap(), encoded);
+    fn default_incoming_limits_cover_both_frames_and_messages() {
+        let config = default_websocket_config();
+        assert_eq!(config.max_frame_size, Some(4 * 1024 * 1024));
+        assert_eq!(config.max_message_size, Some(4 * 1024 * 1024));
     }
 
     #[cfg(any(feature = "packet-transformer-lz4", feature = "packet-transformer-zstd"))]

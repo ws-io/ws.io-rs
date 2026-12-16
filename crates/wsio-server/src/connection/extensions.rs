@@ -10,6 +10,7 @@ use foldhash::HashMap;
 
 #[derive(Debug)]
 pub struct ConnectionExtensions {
+    // Drop displaced values outside the write lock. Their destructors can re-enter this store.
     inner: parking_lot::RwLock<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
 }
 
@@ -23,7 +24,6 @@ impl ConnectionExtensions {
 
     #[inline]
     pub fn clear<T: Send + Sync + 'static>(&self) {
-        // Bind the removed value so it drops after the write lock is released.
         let _removed = self.inner.write().remove(&TypeId::of::<T>());
     }
 
@@ -41,7 +41,6 @@ impl ConnectionExtensions {
     #[inline]
     pub fn insert<T: Send + Sync + 'static>(&self, value: T) {
         let value: Arc<dyn Any + Send + Sync> = Arc::new(value);
-        // Bind the replaced value so it drops after the write lock is released.
         let _previous = self.inner.write().insert(TypeId::of::<T>(), value);
     }
 
@@ -54,8 +53,20 @@ impl ConnectionExtensions {
 
 #[cfg(test)]
 mod tests {
-
     use super::*;
+
+    #[test]
+    fn replacing_and_removing_one_type_preserves_other_types_and_existing_handles() {
+        let extensions = ConnectionExtensions::new();
+        extensions.insert(7_u32);
+        extensions.insert(12_u64);
+        let original = extensions.get::<u32>().unwrap();
+        extensions.insert(19_u32);
+        assert_eq!(*original, 7);
+        assert_eq!(extensions.remove::<u32>().as_deref(), Some(&19));
+        assert!(extensions.get::<u32>().is_none());
+        assert_eq!(extensions.get::<u64>().as_deref(), Some(&12));
+    }
 
     #[must_use]
     struct LockProbe {

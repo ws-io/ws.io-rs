@@ -533,7 +533,13 @@ mod tests {
         assert_eq!(*values.lock(), vec![Bytes::from_static(b"xy"); 4]);
 
         let truncated = Bytes::from_static(b"\xc4\x02x");
-        assert!(dispatch(&registry, values, Some(truncated), &cancel).await.is_err());
+        assert!(matches!(
+            dispatch(&registry, values, Some(truncated), &cancel).await,
+            Err(WsIoError::Codec {
+                operation: WsIoCodecOperation::DecodeData,
+                ..
+            })
+        ));
     }
 
     #[tokio::test]
@@ -569,14 +575,29 @@ mod tests {
 
     #[test]
     fn registration_rejects_empty_keys_and_type_conflicts_until_handlers_are_removed() {
+        let panic_message = |register: &dyn Fn()| {
+            let payload = catch_unwind(AssertUnwindSafe(register)).unwrap_err();
+            payload
+                .downcast_ref::<&str>()
+                .map(|message| (*message).to_owned())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap()
+        };
+
         let registry = WsIoEventRegistry::<()>::new();
-        assert!(catch_unwind(AssertUnwindSafe(|| registry.on("", async |_, _: Arc<()>| { Ok(()) }))).is_err());
+        assert_eq!(
+            panic_message(&|| {
+                registry.on("", async |_, _: Arc<()>| Ok(()));
+            }),
+            "Event key cannot be empty"
+        );
+
         registry.on("e", async |_, _: Arc<u32>| Ok(()));
         assert!(
-            catch_unwind(AssertUnwindSafe(
-                || registry.on("e", async |_, _: Arc<String>| { Ok(()) })
-            ))
-            .is_err()
+            panic_message(&|| {
+                registry.on("e", async |_, _: Arc<String>| Ok(()));
+            })
+            .starts_with("assertion `left == right` failed: Event 'e' already registered with a different data type")
         );
 
         registry.off("e");

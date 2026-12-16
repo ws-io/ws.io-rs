@@ -871,7 +871,7 @@ mod tests {
             }
         ));
 
-        assert!(messages.try_recv().is_err());
+        assert_eq!(messages.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty));
         assert!(!connection.is_ready());
         connection.cleanup().await;
     }
@@ -947,13 +947,24 @@ mod tests {
 
         let mut event_queue = None;
 
-        assert!(incoming(&connection, WsIoPacket::new_init(None)).await.is_err());
+        assert!(matches!(
+            incoming(&connection, WsIoPacket::new_init(None)).await,
+            Err(WsIoError::Protocol(_))
+        ));
+
         // Ready is a server-to-client packet: receiving it must not activate a server connection.
         incoming(&connection, WsIoPacket::new_ready()).await.unwrap();
         assert_eq!(connection.state.get(), ConnectionState::Created);
         connection.init().await.unwrap();
         messages.try_recv().unwrap();
-        assert!(connection.init().await.is_err());
+        assert!(matches!(
+            connection.init().await,
+            Err(WsIoError::InvalidState {
+                action: "init connection",
+                ..
+            })
+        ));
+
         incoming_with_queue(&connection, event(1), &mut event_queue)
             .await
             .unwrap();
@@ -962,16 +973,28 @@ mod tests {
         messages.try_recv().unwrap();
         assert!(connection.is_ready());
         assert_eq!(connection.namespace.connection_count(), 1);
-        assert!(incoming(&connection, WsIoPacket::new_init(None)).await.is_err());
+        assert!(matches!(
+            incoming(&connection, WsIoPacket::new_init(None)).await,
+            Err(WsIoError::Protocol(_))
+        ));
+
         incoming_with_queue(&connection, event(2), &mut event_queue)
             .await
             .unwrap();
 
         assert_eq!(timeout(TEST_TIMEOUT, events.recv()).await.unwrap(), Some(2));
-        assert!(events.try_recv().is_err());
+        assert_eq!(events.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty));
         connection.close();
-        assert!(connection.emit("e", None::<&()>).await.is_err());
-        assert!(incoming(&connection, WsIoPacket::new_init(None)).await.is_err());
+        assert!(matches!(
+            connection.emit("e", None::<&()>).await,
+            Err(WsIoError::InvalidState { action: "emit", .. })
+        ));
+
+        assert!(matches!(
+            incoming(&connection, WsIoPacket::new_init(None)).await,
+            Err(WsIoError::Protocol(_))
+        ));
+
         connection.cleanup().await;
         assert_eq!(connection.namespace.connection_count(), 0);
         assert_eq!(connection.server().unwrap().connection_count(), 0);
@@ -1059,19 +1082,39 @@ mod tests {
         reason = "an async closure would borrow its captures, which the `Fn -> Fut` bound rejects"
     )]
     async fn setup_errors_and_timeouts_do_not_register_connections() {
-        for stage in [
-            SetupStage::InitRequest,
-            SetupStage::InitResponse,
-            SetupStage::Middleware,
-            SetupStage::OnConnect,
+        for (stage, handler, operation, stage_timeout) in [
+            (
+                SetupStage::InitRequest,
+                "init request",
+                "init request handler",
+                Duration::from_millis(100),
+            ),
+            (
+                SetupStage::InitResponse,
+                "init response",
+                "init response handler",
+                Duration::from_millis(200),
+            ),
+            (
+                SetupStage::Middleware,
+                "middleware",
+                "middleware",
+                Duration::from_millis(300),
+            ),
+            (
+                SetupStage::OnConnect,
+                "on_connect",
+                "on_connect handler",
+                Duration::from_millis(400),
+            ),
         ] {
             for stalls in [false, true] {
                 let (_server, connection, mut messages) = new_connection(|builder| {
                     let namespace_builder = builder
-                        .init_request_handler_timeout(Duration::from_secs(1))
-                        .init_response_handler_timeout(Duration::from_secs(1))
-                        .middleware_execution_timeout(Duration::from_secs(1))
-                        .on_connect_handler_timeout(Duration::from_secs(1));
+                        .init_request_handler_timeout(Duration::from_millis(100))
+                        .init_response_handler_timeout(Duration::from_millis(200))
+                        .middleware_execution_timeout(Duration::from_millis(300))
+                        .on_connect_handler_timeout(Duration::from_millis(400));
 
                     match stage {
                         SetupStage::InitRequest => namespace_builder.with_init_request(move |_| async move {
@@ -1101,15 +1144,24 @@ mod tests {
 
                 assert!(
                     if stalls {
-                        matches!(error, WsIoError::Timeout { .. })
+                        matches!(
+                            error,
+                            WsIoError::Timeout { operation: actual, timeout: actual_timeout }
+                                if actual == operation && actual_timeout == stage_timeout
+                        )
                     } else {
-                        matches!(error, WsIoError::Handler { .. })
+                        matches!(error, WsIoError::Handler { handler: actual, .. } if actual == handler)
                     },
                     "{stage:?}, stalls: {stalls}: {error:?}"
                 );
 
                 assert!(!connection.is_ready(), "{stage:?}, stalls: {stalls}");
-                assert!(messages.try_recv().is_err(), "{stage:?}, stalls: {stalls}");
+                assert_eq!(
+                    messages.try_recv(),
+                    Err(tokio::sync::mpsc::error::TryRecvError::Empty),
+                    "{stage:?}, stalls: {stalls}"
+                );
+
                 assert_eq!(
                     connection.namespace.connection_count(),
                     0,
@@ -1138,7 +1190,14 @@ mod tests {
 
         connection.init().await.unwrap();
         messages.try_recv().unwrap();
-        assert!(incoming(&connection, WsIoPacket::new_init(None)).await.is_err());
+        assert!(matches!(
+            incoming(&connection, WsIoPacket::new_init(None)).await,
+            Err(WsIoError::InvalidState {
+                action: "activate connection",
+                ..
+            })
+        ));
+
         assert_eq!(connection.state.get(), ConnectionState::Closing);
         assert_eq!(connection.namespace.connection_count(), 0);
         connection.cleanup().await;
@@ -1166,13 +1225,20 @@ mod tests {
         assert!(poll!(&mut handshake).is_pending());
         let mut alive_rx = started_rx.try_recv().unwrap();
         connection.close();
-        assert!(timeout(TEST_TIMEOUT, handshake).await.unwrap().is_err());
+        assert!(matches!(
+            timeout(TEST_TIMEOUT, handshake).await.unwrap(),
+            Err(WsIoError::InvalidState {
+                action: "on_connect handler",
+                ..
+            })
+        ));
+
         assert_eq!(
             alive_rx.try_recv(),
             Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
         );
 
-        assert!(messages.try_recv().is_err());
+        assert_eq!(messages.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty));
         assert_eq!(connection.namespace.connection_count(), 0);
         connection.cleanup().await;
     }
@@ -1208,12 +1274,14 @@ mod tests {
         timeout(TEST_TIMEOUT, blocked).await.unwrap().unwrap();
         assert!(connection.cancel_token.is_cancelled());
         connection.cleanup().await;
-        assert!(starts.try_recv().is_err());
+        assert_eq!(
+            starts.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
+        );
     }
 
     #[tokio::test]
     async fn pending_event_budget_is_held_until_dispatch_finishes() {
-        // Budget for exactly two encoded events (the whole decoded buffer is charged); the count limit is not the bottleneck.
         let event_size = WsIoPacketCodec::Msgpack
             .encode(&WsIoPacket::new_event(
                 "e",
@@ -1463,9 +1531,13 @@ mod tests {
         );
 
         assert_eq!(*order.lock().unwrap(), ["init", "middleware", "connect"]);
-        assert!(incoming(&connection, WsIoPacket::new_init(None)).await.is_err());
+        assert!(matches!(
+            incoming(&connection, WsIoPacket::new_init(None)).await,
+            Err(WsIoError::Protocol(_))
+        ));
+
         connection.cleanup().await;
-        assert!(ready_rx.try_recv().is_err());
+        assert_eq!(ready_rx.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty));
         assert_eq!(*order.lock().unwrap(), ["init", "middleware", "connect"]);
     }
 

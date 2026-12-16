@@ -17,6 +17,44 @@ use crate::{
 
 pub(crate) const TEST_TIMEOUT: Duration = Duration::from_secs(2);
 
+const _: fn() = || {
+    use crate::request_adapters::service::{
+        EmptyBody,
+        NotFoundService,
+        WsIoServerService,
+        WsIoUpgradeFuture,
+    };
+
+    fn shared<T: Send + Sync + 'static>() {}
+
+    fn handle<T: Clone + Send + Sync + 'static>() {}
+
+    fn service<
+        T: hyper::service::Service<http::Request<()>>
+            + tower_service::Service<http::Request<()>>
+            + Clone
+            + Send
+            + Sync
+            + 'static,
+    >() {
+    }
+
+    fn upgrade<T: Future + Send + Sync + Unpin + 'static>() {}
+
+    handle::<crate::WsIoServer>();
+    shared::<crate::builder::WsIoServerBuilder>();
+    shared::<WsIoServerNamespace>();
+    shared::<crate::namespace::builder::WsIoServerNamespaceBuilder>();
+    handle::<crate::namespace::operators::broadcast::WsIoServerNamespaceBroadcastOperator>();
+    #[cfg(feature = "connection-extensions")]
+    shared::<crate::connection::extensions::ConnectionExtensions>();
+    handle::<crate::request_adapters::tower::layer::WsIoServerLayer>();
+    shared::<EmptyBody>();
+    service::<NotFoundService>();
+    service::<WsIoServerService>();
+    upgrade::<WsIoUpgradeFuture<std::marker::PhantomPinned, EmptyBody, std::convert::Infallible>>();
+};
+
 pub(crate) async fn ready_connection(
     namespace: &Arc<WsIoServerNamespace>,
 ) -> (Arc<WsIoServerConnection>, tokio::sync::mpsc::Receiver<Message>) {

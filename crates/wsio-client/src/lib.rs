@@ -60,12 +60,10 @@ impl WsIoClient {
         self.0.disconnect().await;
     }
 
-    /// Success means the event was queued for delivery.
-    ///
-    /// Queued events not yet handed to a connection survive automatic reconnects; handed-off
-    /// events are lost if that connection drops before writing them. Disconnecting discards them
-    /// and cancels pending encoding and queue waits. Use [`WsIoClientSession::emit`] for events that must not
-    /// outlive their session.
+    /// Success confirms queueing. Events survive automatic reconnects until handed to a
+    /// connection. If that connection drops before writing an event, the event is lost.
+    /// Disconnecting discards buffered events and cancels pending encoding and queue waits.
+    /// Use [`WsIoClientSession::emit`] for events tied to a single session.
     ///
     /// # Errors
     ///

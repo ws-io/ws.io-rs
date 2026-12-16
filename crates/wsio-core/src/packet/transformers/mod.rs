@@ -160,7 +160,7 @@ mod tests {
         let configured = max_frame + 1;
         let limit = PacketEncodeLimit::Compression(configured);
         assert_eq!(limit.storage_limit(), max_frame);
-        assert!(limit.check(max_frame).is_ok());
+        limit.check(max_frame).unwrap();
         assert!(matches!(
             limit.check(configured),
             Err(WsIoError::MessageTooLarge {

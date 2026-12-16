@@ -22,6 +22,10 @@ mod tests {
         super::compression::WsIoPacketCompressionTransformer,
         *,
     };
+    use crate::error::{
+        WsIoError,
+        WsIoTransformerOperation,
+    };
 
     #[tokio::test]
     async fn corruption_is_rejected_without_poisoning_reused_contexts() {
@@ -41,7 +45,14 @@ mod tests {
                 Bytes::from(wrong_length),
                 valid.slice(..valid.len() - 1),
             ] {
-                assert!(transformer.decode(malformed).await.is_err());
+                assert!(matches!(
+                    transformer.decode(malformed).await,
+                    Err(WsIoError::Transformer {
+                        operation: WsIoTransformerOperation::Decode,
+                        ..
+                    })
+                ));
+
                 assert_eq!(
                     transformer.decode(valid.clone()).await.unwrap(),
                     Bytes::from(vec![b'a'; 128])

@@ -122,12 +122,23 @@ mod tests {
 
     #[test]
     fn invalid_headers_are_rejected() {
+        let error = |bytes: &[u8]| WsIoPacketCompressionFrameHeader::decode(bytes).unwrap_err().to_string();
         for length in 0..5 {
-            assert!(WsIoPacketCompressionFrameHeader::decode(&[0x22; 5][..length]).is_err());
+            assert_eq!(error(&[0x22; 5][..length]), "ws.io compression frame is too short");
         }
 
-        for descriptor in [0x02, 0x42, 0xe2, 0x20, 0x26, 0x3e] {
-            assert!(WsIoPacketCompressionFrameHeader::decode(&[descriptor, 0, 0, 0, 0]).is_err());
+        for descriptor in [0x02, 0x42, 0xe2] {
+            assert_eq!(
+                error(&[descriptor, 0, 0, 0, 0]),
+                "unsupported ws.io compression frame version"
+            );
+        }
+
+        for (descriptor, algorithm) in [(0x20, 0), (0x26, 3), (0x3e, 15)] {
+            assert_eq!(
+                error(&[descriptor, 0, 0, 0, 0]),
+                format!("unsupported ws.io compression algorithm: {algorithm}")
+            );
         }
     }
 

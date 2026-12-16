@@ -416,11 +416,8 @@ impl WsIoClientSession {
         WsIoClient(Arc::clone(&self.runtime))
     }
 
-    /// Unlike [`WsIoClient::emit`], the event belongs to this session: it is never delivered on a
-    /// later session, so a caller can resend its current state once the next session is ready.
-    /// It may overtake events still queued by [`WsIoClient::emit`].
-    ///
-    /// Success means the event was queued on this session's connection.
+    /// Queues the event on this connection only. It may overtake events buffered by
+    /// [`WsIoClient::emit`]. A reconnect never replays it.
     ///
     /// # Errors
     ///
@@ -589,25 +586,45 @@ mod tests {
         let mut event_queue = None;
 
         session.start_init_timeout();
-        assert!(incoming(&session, WsIoPacket::new_ready()).await.is_err());
+        assert!(matches!(
+            incoming(&session, WsIoPacket::new_ready()).await,
+            Err(WsIoError::Protocol(_))
+        ));
+
         incoming_with_queue(&session, event(1), &mut event_queue).await.unwrap();
         incoming(&session, WsIoPacket::new_init(None)).await.unwrap();
         assert_eq!(session.state.get(), SessionState::AwaitingReady);
         messages.try_recv().unwrap();
         incoming_with_queue(&session, event(2), &mut event_queue).await.unwrap();
-        assert!(incoming(&session, WsIoPacket::new_init(None)).await.is_err());
+        assert!(matches!(
+            incoming(&session, WsIoPacket::new_init(None)).await,
+            Err(WsIoError::Protocol(_))
+        ));
+
         incoming(&session, WsIoPacket::new_ready()).await.unwrap();
         assert!(session.is_ready());
-        assert!(incoming(&session, WsIoPacket::new_ready()).await.is_err());
+        assert!(matches!(
+            incoming(&session, WsIoPacket::new_ready()).await,
+            Err(WsIoError::Protocol(_))
+        ));
+
         incoming_with_queue(&session, event(3), &mut event_queue).await.unwrap();
 
         assert_eq!(timeout(TEST_TIMEOUT, events.recv()).await.unwrap(), Some(3));
-        assert!(events.try_recv().is_err());
+        assert_eq!(events.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty));
         session.close();
         assert!(session.reserve_event_slot().await.is_none());
 
-        assert!(incoming(&session, WsIoPacket::new_init(None)).await.is_err());
-        assert!(incoming(&session, WsIoPacket::new_ready()).await.is_err());
+        assert!(matches!(
+            incoming(&session, WsIoPacket::new_init(None)).await,
+            Err(WsIoError::Protocol(_))
+        ));
+
+        assert!(matches!(
+            incoming(&session, WsIoPacket::new_ready()).await,
+            Err(WsIoError::Protocol(_))
+        ));
+
         session.cleanup().await;
         assert_eq!(session.state.get(), SessionState::Closed);
     }
@@ -684,7 +701,7 @@ mod tests {
             }
 
             assert!(!session.is_ready());
-            assert!(messages.try_recv().is_err());
+            assert_eq!(messages.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty));
             assert!(session.handshake_timeout_task.lock().is_none());
             session.cleanup().await;
         }
@@ -708,7 +725,7 @@ mod tests {
             }
         ));
 
-        assert!(messages.try_recv().is_err());
+        assert_eq!(messages.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty));
         assert!(!session.is_ready());
         session.cleanup().await;
     }
@@ -740,7 +757,7 @@ mod tests {
         timeout(TEST_TIMEOUT, init).await.unwrap().unwrap();
         // Only this test and the registered handler closure still hold it.
         assert_eq!(Arc::strong_count(&handler_alive), 2);
-        assert!(messages.try_recv().is_err());
+        assert_eq!(messages.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty));
         assert!(session.handshake_timeout_task.lock().is_none());
         session.cleanup().await;
     }
@@ -748,19 +765,35 @@ mod tests {
     #[tokio::test]
     async fn session_emit_requires_ready_and_fails_once_the_session_closes() {
         let (session, mut messages) = new_session(|builder| builder);
-        assert!(session.emit("e", Some(&1_u8)).await.is_err());
+        assert!(matches!(
+            session.emit("e", Some(&1_u8)).await,
+            Err(WsIoError::InvalidState { action: "emit", .. })
+        ));
 
         ready(&session, &mut messages).await;
+        assert!(matches!(
+            session.emit("", Some(&1_u8)).await,
+            Err(WsIoError::EmptyEventName)
+        ));
+
         session.emit("e", Some(&1_u8)).await.unwrap();
         let packet = decode_message(&session, &messages.try_recv().unwrap()).await;
         assert!(matches!(packet.r#type, WsIoPacketType::Event));
         assert_eq!(packet.key.as_deref(), Some("e"));
+        assert_eq!(packet.data.as_deref(), Some([1].as_slice()));
 
         session.emit("e", Some(&2_u8)).await.unwrap();
         let mut blocked = Box::pin(session.emit("e", Some(&3_u8)));
         assert!(poll!(&mut blocked).is_pending());
         session.close();
-        assert!(timeout(TEST_TIMEOUT, blocked).await.unwrap().is_err());
+        assert!(matches!(
+            timeout(TEST_TIMEOUT, blocked).await.unwrap(),
+            Err(WsIoError::InvalidState { action: "emit", .. })
+        ));
+
+        let queued = decode_message(&session, &messages.try_recv().unwrap()).await;
+        assert_eq!(queued.data.as_deref(), Some([2].as_slice()));
+        assert_eq!(messages.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty));
         session.cleanup().await;
     }
 
@@ -793,12 +826,11 @@ mod tests {
         messages.try_recv().unwrap();
         assert!(timeout(TEST_TIMEOUT, waiting_for_slot).await.unwrap().is_none());
         timeout(TEST_TIMEOUT, session.cleanup()).await.unwrap();
-        assert!(starts.try_recv().is_err());
+        assert_eq!(starts.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty));
     }
 
     #[tokio::test]
     async fn pending_event_budget_is_held_until_dispatch_finishes() {
-        // Budget for exactly two encoded events (the whole decoded buffer is charged); the count limit is not the bottleneck.
         let event_size = WsIoPacketCodec::Msgpack
             .encode(&WsIoPacket::new_event(
                 "e",
@@ -950,9 +982,13 @@ mod tests {
 
         incoming(&session, WsIoPacket::new_ready()).await.unwrap();
         assert!(timeout(TEST_TIMEOUT, ready_rx.recv()).await.unwrap().unwrap());
-        assert!(incoming(&session, WsIoPacket::new_ready()).await.is_err());
+        assert!(matches!(
+            incoming(&session, WsIoPacket::new_ready()).await,
+            Err(WsIoError::Protocol(_))
+        ));
+
         session.cleanup().await;
-        assert!(ready_rx.try_recv().is_err());
+        assert_eq!(ready_rx.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty));
     }
 
     #[tokio::test]

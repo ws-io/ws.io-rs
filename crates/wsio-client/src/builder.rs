@@ -135,6 +135,10 @@ impl WsIoClientBuilder {
         })
     }
 
+    /// # Errors
+    ///
+    /// Rejects invalid queue or message limits and a write buffer too small for a maximum-size
+    /// frame plus buffered data. With only `tls-rustls` enabled for TLS, `wss` requires a custom connector.
     pub fn build(self) -> WsIoResult<WsIoClient> {
         #[cfg(all(
             feature = "tls-rustls",
@@ -249,7 +253,7 @@ impl WsIoClientBuilder {
         self
     }
 
-    /// The builder extracts the namespace from the URL before replacing the upgrade path.
+    /// Changes the upgrade path while preserving the namespace from the original URL.
     pub fn request_path(mut self, request_path: impl AsRef<str>) -> WsIoResult<Self> {
         self.connect_url.set_path(&resolve_path(request_path.as_ref())?);
 
@@ -364,23 +368,45 @@ mod tests {
 
     #[test]
     fn builder_validates_url_scheme_namespace_and_request_path() {
-        let tls_enabled = cfg!(any(
-            feature = "tls-native",
-            feature = "tls-rustls",
-            feature = "tls-rustls-native",
-            feature = "tls-rustls-webpki",
-        ));
-
-        for (url, request_path, expected_valid) in [
-            ("", "/ws.io", false),
-            ("http://localhost/test", "/ws.io", false),
-            ("wss://localhost/test", "/ws.io", tls_enabled),
-            // `Url` percent-encodes this path, and percent-encodings are not valid namespaces.
-            ("ws://localhost/世界", "/ws.io", false),
-            ("ws://localhost/test", "/a/../b", false),
+        for (url, request_path) in [
+            ("", "/ws.io"),
+            ("http://localhost/test", "/ws.io"),
+            ("ws://localhost/世界", "/ws.io"),
+            ("ws://localhost/test", "/a/../b"),
         ] {
             let result = WsIoClient::builder(url).and_then(|builder| builder.request_path(request_path));
-            assert_eq!(result.is_ok(), expected_valid, "{url:?} {request_path:?}");
+            assert!(
+                matches!(result, Err(WsIoError::InvalidConfig { .. })),
+                "{url:?} {request_path:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn wss_requires_a_tls_backend_and_a_connector_for_bare_rustls() {
+        let builder = WsIoClient::builder("wss://example.test/secure");
+        if cfg!(any(
+            feature = "tls-native",
+            feature = "tls-rustls-native",
+            feature = "tls-rustls-webpki"
+        )) {
+            let builder = builder.unwrap();
+            assert_eq!(
+                builder.connect_url.as_str(),
+                "wss://example.test/ws.io?namespace=%2Fsecure"
+            );
+
+            builder.build().unwrap();
+        } else if cfg!(feature = "tls-rustls") {
+            assert!(matches!(builder.unwrap().build(), Err(WsIoError::InvalidConfig { .. })));
+            #[cfg(feature = "tls-rustls")]
+            WsIoClient::builder("wss://example.test/secure")
+                .unwrap()
+                .tls_connector(Connector::Plain)
+                .build()
+                .unwrap();
+        } else {
+            assert!(matches!(builder, Err(WsIoError::InvalidConfig { .. })));
         }
     }
 }

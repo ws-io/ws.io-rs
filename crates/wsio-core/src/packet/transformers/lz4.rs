@@ -38,6 +38,10 @@ mod tests {
         super::compression::WsIoPacketCompressionTransformer,
         *,
     };
+    use crate::error::{
+        WsIoError,
+        WsIoTransformerOperation,
+    };
 
     #[test]
     fn independent_block_fixture_and_runtime_free_processing_work() {
@@ -83,7 +87,14 @@ mod tests {
                 Bytes::from(shorter_output),
                 valid.slice(..valid.len() - 1),
             ] {
-                assert!(transformer.decode(malformed).await.is_err());
+                assert!(matches!(
+                    transformer.decode(malformed).await,
+                    Err(WsIoError::Transformer {
+                        operation: WsIoTransformerOperation::Decode,
+                        ..
+                    })
+                ));
+
                 assert_eq!(transformer.decode(valid.clone()).await.unwrap(), input);
             }
         }

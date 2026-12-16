@@ -92,7 +92,8 @@ mod tests {
     #[test]
     fn operation_errors_return_context_but_creation_errors_do_not_cache() {
         let cache = parking_lot::Mutex::<Vec<usize>>::default();
-        assert!(with_context(&cache, 1, || bail!("creation failed"), |_| Ok(())).is_err());
+        let error = with_context(&cache, 1, || bail!("creation failed"), |_| Ok(())).unwrap_err();
+        assert_eq!(error.to_string(), "creation failed");
 
         let result: anyhow::Result<()> = with_context(
             &cache,
@@ -104,7 +105,7 @@ mod tests {
             },
         );
 
-        assert!(result.is_err());
+        assert_eq!(result.unwrap_err().to_string(), "operation failed");
         assert_eq!(
             with_context(&cache, 1, || panic!("should reuse context"), |context| Ok(*context)).unwrap(),
             8
