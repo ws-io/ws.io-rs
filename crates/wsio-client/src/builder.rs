@@ -138,16 +138,32 @@ impl WsIoClientBuilder {
     /// # Errors
     ///
     /// Rejects invalid queue or message limits and a write buffer too small for a maximum-size
-    /// frame plus buffered data. With only `tls-rustls` enabled for TLS, `wss` requires a custom connector.
+    /// frame plus buffered data. `wss` rejects `Connector::Plain` and, with only `tls-rustls` enabled
+    /// for TLS, requires a custom connector.
     pub fn build(self) -> WsIoResult<WsIoClient> {
-        #[cfg(all(
+        #[cfg(any(
+            feature = "tls-native",
             feature = "tls-rustls",
-            not(any(feature = "tls-native", feature = "tls-rustls-native", feature = "tls-rustls-webpki",))
+            feature = "tls-rustls-native",
+            feature = "tls-rustls-webpki",
         ))]
-        if self.connect_url.scheme() == "wss" && self.config.tls_connector.is_none() {
-            return Err(WsIoError::invalid_config(
-                "The tls-rustls feature has no root certificates; set a connector with tls_connector",
-            ));
+        if self.connect_url.scheme() == "wss" {
+            match self.config.tls_connector {
+                Some(Connector::Plain) => {
+                    return Err(WsIoError::invalid_config("wss:// URLs cannot use Connector::Plain"));
+                },
+                None if cfg!(not(any(
+                    feature = "tls-native",
+                    feature = "tls-rustls-native",
+                    feature = "tls-rustls-webpki",
+                ))) =>
+                {
+                    return Err(WsIoError::invalid_config(
+                        "The tls-rustls feature has no root certificates; set a connector with tls_connector",
+                    ));
+                },
+                _ => {},
+            }
         }
 
         validate_transport_config(
@@ -399,14 +415,31 @@ mod tests {
             builder.build().unwrap();
         } else if cfg!(feature = "tls-rustls") {
             assert!(matches!(builder.unwrap().build(), Err(WsIoError::InvalidConfig { .. })));
-            #[cfg(feature = "tls-rustls")]
-            WsIoClient::builder("wss://example.test/secure")
-                .unwrap()
-                .tls_connector(Connector::Plain)
-                .build()
-                .unwrap();
         } else {
             assert!(matches!(builder, Err(WsIoError::InvalidConfig { .. })));
+        }
+
+        // Tokio-tungstenite fails every wss:// connection attempt through a plain connector.
+        #[cfg(any(
+            feature = "tls-native",
+            feature = "tls-rustls",
+            feature = "tls-rustls-native",
+            feature = "tls-rustls-webpki",
+        ))]
+        {
+            let plain = |url| {
+                WsIoClient::builder(url)
+                    .unwrap()
+                    .tls_connector(Connector::Plain)
+                    .build()
+            };
+
+            assert!(matches!(
+                plain("wss://example.test/secure"),
+                Err(WsIoError::InvalidConfig { .. })
+            ));
+
+            plain("ws://example.test/insecure").unwrap();
         }
     }
 }
