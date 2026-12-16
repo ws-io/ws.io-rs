@@ -48,7 +48,7 @@ jobs:
         uses: codecov/codecov-action@v7
         with:
           fail_ci_if_error: true
-          files: ./lcov.info
+          files: ./codecov.json
           flags: rust
           token: ${{ secrets.CODECOV_TOKEN }}
 
