@@ -233,7 +233,7 @@ wsio-core.workspace = true
 [dev-dependencies]
 async-trait = "0.1.92"
 futures-util = { version = "0.3.34", default-features = false, features = ["async-await"] }
-tokio = { version = "1.54.2", features = ["test-util"] }
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "test-util"] }
 
 # -----------------------------------------------------------------------------
 # Target-specific development dependencies

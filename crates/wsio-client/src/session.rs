@@ -245,9 +245,9 @@ impl WsIoClientSession {
 
         self.close();
 
+        // Await rather than abort: closing cancels the dispatcher, which stops only after its handlers stop.
         let event_dispatcher_task = self.event_dispatcher_task.lock().take();
         if let Some(event_dispatcher_task) = event_dispatcher_task {
-            event_dispatcher_task.abort();
             let _ = event_dispatcher_task.await;
         }
 
@@ -921,6 +921,65 @@ mod tests {
         assert_eq!(session.state.get(), SessionState::Closed);
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cleanup_waits_for_handlers_running_on_other_workers() {
+        struct Running(Arc<AtomicUsize>);
+
+        impl Drop for Running {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+
+        let running = Arc::new(AtomicUsize::new(0));
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let release_rx = Arc::new(std::sync::Mutex::new(release_rx));
+        let (closed_tx, mut closed_rx) = tokio::sync::mpsc::unbounded_channel();
+        let observed = Arc::clone(&running);
+        let (session, mut messages) = new_session(|builder| {
+            builder.on_session_close(move |_| {
+                closed_tx.send(observed.load(Ordering::SeqCst)).unwrap();
+                let _ = release_tx.send(());
+                async { Ok(()) }
+            })
+        });
+
+        ready(&session, &mut messages).await;
+        let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel();
+        for blocks in [true, false] {
+            let (running, release_rx, started_tx) = (Arc::clone(&running), Arc::clone(&release_rx), started_tx.clone());
+            session.runtime.event_registry.on("e", move |_, _: Arc<()>| {
+                let (running, release_rx, started_tx) =
+                    (Arc::clone(&running), Arc::clone(&release_rx), started_tx.clone());
+
+                async move {
+                    running.fetch_add(1, Ordering::SeqCst);
+                    let _running = Running(running);
+                    started_tx.send(()).unwrap();
+                    if blocks {
+                        // Blocks its worker mid-poll, like CPU-bound work. With the fix, cleanup waits
+                        // out the bound instead of running the close hook first.
+                        let _ = release_rx.lock().unwrap().recv_timeout(Duration::from_millis(100));
+                    }
+
+                    pending().await
+                }
+            });
+        }
+
+        incoming(&session, WsIoPacket::new_event("e", None)).await.unwrap();
+        for _ in 0..2 {
+            timeout(TEST_TIMEOUT, started_rx.recv()).await.unwrap().unwrap();
+        }
+
+        timeout(TEST_TIMEOUT, session.cleanup()).await.unwrap();
+        assert_eq!(
+            closed_rx.recv().await,
+            Some(0),
+            "close hook ran while handlers were running"
+        );
+    }
+
     #[tokio::test(start_paused = true)]
     #[expect(
         closure_returning_async_block,
@@ -938,7 +997,10 @@ mod tests {
                     })
             });
 
+            let started = tokio::time::Instant::now();
             timeout(TEST_TIMEOUT, session.cleanup()).await.unwrap();
+            let expected = if panics { Duration::ZERO } else { Duration::from_secs(1) };
+            assert_eq!(started.elapsed(), expected, "panics: {panics}");
             assert_eq!(session.state.get(), SessionState::Closed, "panics: {panics}");
         }
     }

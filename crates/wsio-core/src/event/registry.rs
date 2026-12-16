@@ -114,7 +114,9 @@ impl<C: Send + Sync + 'static> WsIoEventRegistry<C> {
     ///
     /// # Cancellation safety
     ///
-    /// Canceling `cancel_token` or dropping the dispatch future cancels unfinished handlers.
+    /// Canceling `cancel_token` cancels unfinished handlers, and the future completes only after
+    /// they stop. Dropping the future also cancels them, but handlers running in separate tasks
+    /// may still be executing when the drop returns.
     #[inline]
     pub async fn dispatch_event_packet(
         &self,

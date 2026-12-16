@@ -348,10 +348,10 @@ impl WsIoServerConnection {
         // Transport failure can reach cleanup directly without calling close().
         self.cancel_token.cancel();
 
-        // Stop event dispatch before mutating namespace and room membership.
+        // Stop event dispatch before mutating namespace and room membership. Await rather than abort:
+        // the cancellation above stops the dispatcher only after its handlers stop.
         let event_dispatcher_task = self.event_dispatcher_task.lock().take();
         if let Some(event_dispatcher_task) = event_dispatcher_task {
-            event_dispatcher_task.abort();
             let _ = event_dispatcher_task.await;
         }
 
@@ -1345,6 +1345,64 @@ mod tests {
         connection.cleanup().await;
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cleanup_waits_for_handlers_running_on_other_workers() {
+        struct Running(Arc<AtomicUsize>);
+
+        impl Drop for Running {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+
+        let (_server, connection, mut messages) = new_connection(|builder| builder);
+        ready(&connection, &mut messages).await;
+        let running = Arc::new(AtomicUsize::new(0));
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let release_rx = Arc::new(std::sync::Mutex::new(release_rx));
+        let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel();
+        for blocks in [true, false] {
+            let (running, release_rx, started_tx) = (Arc::clone(&running), Arc::clone(&release_rx), started_tx.clone());
+            connection.on("e", move |_, _: Arc<()>| {
+                let (running, release_rx, started_tx) =
+                    (Arc::clone(&running), Arc::clone(&release_rx), started_tx.clone());
+
+                async move {
+                    running.fetch_add(1, Ordering::SeqCst);
+                    let _running = Running(running);
+                    started_tx.send(()).unwrap();
+                    if blocks {
+                        // Blocks its worker mid-poll, like CPU-bound work. With the fix, cleanup waits
+                        // out the bound instead of running the close hook first.
+                        let _ = release_rx.lock().unwrap().recv_timeout(Duration::from_millis(100));
+                    }
+
+                    pending().await
+                }
+            });
+        }
+
+        let (closed_tx, mut closed_rx) = tokio::sync::mpsc::unbounded_channel();
+        let observed = Arc::clone(&running);
+        connection.on_close(move |_| {
+            closed_tx.send(observed.load(Ordering::SeqCst)).unwrap();
+            let _ = release_tx.send(());
+            async { Ok(()) }
+        });
+
+        incoming(&connection, WsIoPacket::new_event("e", None)).await.unwrap();
+        for _ in 0..2 {
+            timeout(TEST_TIMEOUT, started_rx.recv()).await.unwrap().unwrap();
+        }
+
+        timeout(TEST_TIMEOUT, connection.cleanup()).await.unwrap();
+        assert_eq!(
+            closed_rx.recv().await,
+            Some(0),
+            "close hook ran while handlers were running"
+        );
+    }
+
     #[tokio::test]
     async fn repeated_cleanup_removes_membership_and_runs_close_hook_once() {
         let (_server, connection, mut messages) = new_connection(|builder| builder);
@@ -1448,7 +1506,9 @@ mod tests {
             Ok(())
         });
 
+        let started = tokio::time::Instant::now();
         timeout(TEST_TIMEOUT, connection.cleanup()).await.unwrap();
+        assert_eq!(started.elapsed(), Duration::from_secs(1));
         assert_eq!(connection.state.get(), ConnectionState::Closed);
     }
 
