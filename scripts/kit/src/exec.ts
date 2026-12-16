@@ -4,7 +4,7 @@ import * as kitPaths from './constants/paths';
 import { logger } from './logger';
 
 /**
- * For commands run for their effect. Standard output is held back and appears only in the error of a failed command; standard error reaches the terminal. Nothing reads the terminal, so a command that would prompt fails instead of waiting unseen, and debconf takes its defaults for the same reason.
+ * For commands run for their effect. Standard output is held back and appears only in the error of a failed command; standard error reaches the terminal. Standard input is closed, so a command that would prompt on it fails instead of waiting unseen, and debconf takes its defaults for the same reason.
  */
 export const run = execa({
     env: { DEBIAN_FRONTEND: 'noninteractive' },
