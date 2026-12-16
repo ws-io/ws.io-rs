@@ -16,12 +16,21 @@ interface CargoPackage {
         req: string;
         source: null | string;
     }>;
+    rust_version: null | string;
 }
 
 interface IndexEntry {
     pubtime?: string;
+    rust_version?: string;
     vers: string;
     yanked: boolean;
+}
+
+interface Requirement {
+    /** The lowest version the requirements already allow. */
+    floor: string;
+    /** The lowest rust-version among the packages declaring the dependency. */
+    rustVersion?: string;
 }
 
 const crateIoSource = 'registry+https://github.com/rust-lang/crates.io-index';
@@ -54,8 +63,8 @@ function compareVersions(a: string, b: string) {
     return 0;
 }
 
-/** Versions already in Cargo.lock stay eligible inside the cooldown, as Cargo keeps them; yanked ones never are. */
-async function fetchEligibleVersions(name: string, cutoff: number, locked: string[]) {
+/** Versions already in Cargo.lock stay eligible inside the cooldown, as Cargo keeps them; yanked ones and those needing a newer Rust never are. */
+async function fetchEligibleVersions(name: string, cutoff: number, locked: string[], rustVersion?: string) {
     const data = await httpGet<string>(
         `https://index.crates.io/${indexPath(name.toLowerCase())}`,
         `fetch the crates.io index entry of ${name}`,
@@ -70,6 +79,7 @@ async function fetchEligibleVersions(name: string, cutoff: number, locked: strin
         .filter(Boolean)
         .map((line) => JSON.parse(line) as IndexEntry)
         .filter((entry) => !entry.yanked && !isPrerelease(entry.vers))
+        .filter((entry) => !rustVersion || !entry.rust_version || compareVersions(entry.rust_version, rustVersion) <= 0)
         // Entries published before the index recorded pubtime are old enough.
         .filter((entry) => !entry.pubtime || Date.parse(entry.pubtime) <= cutoff || locked.includes(entry.vers))
         .map((entry) => entry.vers);
@@ -136,10 +146,14 @@ async function readMinPublishAge() {
     return Number(match[1]) * unitSeconds * 1000;
 }
 
-/** Returns the lowest version each crates.io requirement already allows, keyed by crate name. */
-function readRequirementFloors(packages: CargoPackage[]) {
-    const floors = new Map<string, string>();
-    for (const { dependencies } of packages) {
+/** Keyed by crate name. */
+function readRequirements(packages: CargoPackage[]) {
+    const requirements = new Map<string, Requirement>();
+    const prereleases = new Set<string>();
+    for (const {
+        dependencies,
+        rust_version: rustVersion,
+    } of packages) {
         for (const {
             name,
             rename,
@@ -147,30 +161,48 @@ function readRequirementFloors(packages: CargoPackage[]) {
             source,
         } of dependencies) {
             // Pinned, renamed, prerelease and non-crates.io requirements are left to the user, as cargo upgrade does by default.
-            if (source !== crateIoSource || rename || req.startsWith('=') || req.includes('-')) continue;
+            if (source !== crateIoSource || rename || req.startsWith('=')) continue;
+            // cargo upgrade applies an explicit version to every unpinned declaration of the name, so a prerelease one keeps the crate out everywhere.
+            if (req.includes('-')) {
+                prereleases.add(name);
+                continue;
+            }
+
             const floor = req.split(',')[0]!.replace(/^[\^~>= ]+/, '').replace(/\.?\*$/, '').trim() || '0';
-            const current = floors.get(name);
-            if (!current || compareVersions(floor, current) > 0) floors.set(name, floor);
+            const current = requirements.get(name);
+            const rustVersions = [
+                current?.rustVersion,
+                rustVersion,
+            ].filter((version): version is string => !!version);
+
+            requirements.set(
+                name,
+                {
+                    floor: current && compareVersions(current.floor, floor) > 0 ? current.floor : floor,
+                    rustVersion: rustVersions.toSorted(compareVersions)[0],
+                },
+            );
         }
     }
 
-    return floors;
+    for (const name of prereleases) requirements.delete(name);
+    return requirements;
 }
 
-/** cargo upgrade ignores registry.global-min-publish-age (cargo-edit#977), so each crate is pinned to its newest eligible version. */
+/** cargo upgrade ignores registry.global-min-publish-age (cargo-edit#977), so each crate is pinned to its newest eligible version; an explicit version also bypasses its rust-version check. */
 async function resolveUpgradeTargets(packages: CargoPackage[]) {
     const cutoff = Date.now() - await readMinPublishAge();
-    const floors = readRequirementFloors(packages);
+    const requirements = readRequirements(packages);
     const locked = await readLockedVersions();
-    const names = [...floors.keys()];
+    const names = [...requirements.keys()];
     const targets: string[] = [];
     for (let offset = 0; offset < names.length; offset += indexFetchConcurrency) {
         const batch = names.slice(offset, offset + indexFetchConcurrency);
-        const versions = await Promise.all(batch.map(async (name) => await fetchEligibleVersions(name, cutoff, locked.get(name) ?? [])));
+        const versions = await Promise.all(batch.map(async (name) => await fetchEligibleVersions(name, cutoff, locked.get(name) ?? [], requirements.get(name)!.rustVersion)));
         batch.forEach((name, index) => {
             const newest = versions[index]!.toSorted(compareVersions).at(-1);
 
-            if (newest && compareVersions(newest, floors.get(name)!) >= 0) targets.push(`--package=${name}@${newest}`);
+            if (newest && compareVersions(newest, requirements.get(name)!.floor) >= 0) targets.push(`--package=${name}@${newest}`);
         });
     }
 
