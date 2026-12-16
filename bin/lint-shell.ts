@@ -112,7 +112,7 @@ for (const file of files) {
     }
 
     if (!/^#!.*\bbash\b/.test(lines[0]!)) continue;
-    if (lines[0] !== '#!/usr/bin/env bash' || !lines.includes('set -euo pipefail') || !lines.includes('shopt -s inherit_errexit')) unsafe.push(file);
+    if (lines[0] !== '#!/usr/bin/env bash' || !codeLines.includes('set -euo pipefail') || !codeLines.includes('shopt -s inherit_errexit')) unsafe.push(file);
 }
 
 if (wrapped.length > 0) throw new Error(`Write each comment paragraph on one line; editors wrap it: ${wrapped.join(', ')}.`);

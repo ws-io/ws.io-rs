@@ -81,7 +81,9 @@ export async function configureAptRepository(repository: AptRepository) {
 
 /** Whether a configured source offers the package; the index must be current. */
 export async function hasAptCandidate(name: string) {
-    return /Candidate: \d/.test((await runParsed`apt-cache policy ${name}`).stdout);
+    const { stdout } = await runParsed`apt-cache policy ${name}`;
+    // An installed version counts as the candidate even when no source offers it any more, listed only under /var/lib/dpkg/status. Source lines are indented deeper than version lines.
+    return /Candidate: \d/.test(stdout) && /^ {6,}-?\d+ (?!\/var\/lib\/dpkg\/status$)/m.test(stdout);
 }
 
 /** Installs those of `names` that are not, updating the index first only then; returns them. */
