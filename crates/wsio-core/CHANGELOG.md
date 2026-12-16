@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.0.3 - 2026-12-16T16:18:43Z
+
+[compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-core-v2.0.2...wsio-core-v2.0.3)
+
+### ✅ Tests
+
+- tighten assertions, cover untested paths and trim docs ([00e35a7](https://github.com/ws-io/ws.io-rs/commit/00e35a727e517ad5e371a3d36c96b2f290217e56))
+
+### 🏡 Chore
+
+- upgrade deps ([9544e7c](https://github.com/ws-io/ws.io-rs/commit/9544e7ca52d6a7e0024ebb2e559d4f5566caa6eb))
+
+### 🩹 Fixes
+
+- wait for event handlers to stop before connection cleanup continues ([b2aa64f](https://github.com/ws-io/ws.io-rs/commit/b2aa64f7259d9d41029939a52862fe8f2e945bfb))
+
 ## 2.0.2 - 2026-12-15T19:12:35Z
 
 [compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-core-v2.0.1...wsio-core-v2.0.2)
