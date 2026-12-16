@@ -1,6 +1,5 @@
 interface WaitUntilOptions {
     intervalMs: number;
-    /** Without one, waits for as long as it takes. */
     timeoutMs?: number;
 }
 

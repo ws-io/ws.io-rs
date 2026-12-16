@@ -7,6 +7,7 @@ import {
     runParsed,
 } from '@kikiutils/scripts-kit/exec';
 import { logger } from '@kikiutils/scripts-kit/logger';
+import { Path } from '@kikiutils/shared/classes/path';
 import { execa } from 'execa';
 
 import { windowsMsvcTarget } from './constants/windows-msvc';
@@ -42,6 +43,27 @@ const program = new Command()
     .option('-f', 'apply fixes instead of reporting')
     .option('-k', 'with -f, keep imports reported as unused, e.g. while cfg-specific code is still being written')
     .parse();
+
+/** Comparing contents also catches checkouts without symlink support, where the link is a text file holding its target path. */
+async function checkCrateLicenses() {
+    const { stdout } = await runParsed({ cwd: rootDir })`cargo metadata --no-deps --format-version 1`;
+    const { packages } = JSON.parse(stdout) as { packages: Array<{ manifest_path: string; name: string; publish: null | string[] }> };
+    const rootLicense = await kitPaths.projectDir.join('LICENSE').readFile('utf8');
+    const unlicensed: string[] = [];
+    for (const {
+        manifest_path: manifestPath,
+        name,
+        publish,
+    } of packages) {
+        // An empty list is `publish = false`.
+        if (publish?.length === 0) continue;
+        const license = await new Path(manifestPath).dirname().join('LICENSE').readFileIfExists('utf8');
+        if (license !== rootLicense) unlicensed.push(name);
+    }
+
+    if (unlicensed.length) logger.error(`Crates not shipping the workspace LICENSE, link it in with "ln -s ../../LICENSE crates/<name>/LICENSE": ${unlicensed.join(', ')}`);
+    return !unlicensed.length;
+}
 
 async function checkTarget(target: Target) {
     const {
@@ -201,6 +223,8 @@ if (options.f) {
     if (options.a) passed.push(await checkTarget('windows'));
     logger.info('Checking formatting...');
     passed.push(await runCheck('rustfmt', process.env, 'format', []));
+    logger.info('Checking crate licenses...');
+    passed.push(await checkCrateLicenses());
     logger.info('Running the scripts\' lints...');
     passed.push(!(await bun({ reject: false })`${process.execPath} run lint`).failed);
     if (passed.includes(false)) throw new Error('Checks reported findings; fix them, or rerun with -f to apply the automatic fixes.');

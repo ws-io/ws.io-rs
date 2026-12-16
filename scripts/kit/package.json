@@ -23,7 +23,7 @@
   "dependencies": {
     "@commander-js/extra-typings": "^15.1.0",
     "@inquirer/prompts": "^10.0.0",
-    "@kikiutils/shared": "^25.0.1",
+    "@kikiutils/shared": "^25.1.0",
     "axios": "^1.22.0",
     "commander": "^15.1.0",
     "execa": "^10.2.1",
