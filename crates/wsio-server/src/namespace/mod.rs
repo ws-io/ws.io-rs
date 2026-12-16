@@ -227,13 +227,15 @@ impl WsIoServerNamespace {
                         .await
                         .is_err(),
                     Ok(Message::Close(_)) => {
+                        connection_clone.close();
                         #[cfg(feature = "tracing")]
                         tracing::debug!(
                             connection_id = connection_clone.id(),
                             "server read task received close frame"
                         );
 
-                        break;
+                        // Keep reading so tungstenite can flush its Close reply.
+                        continue;
                     },
                     Err(_err) => {
                         #[cfg(feature = "tracing")]
@@ -934,6 +936,34 @@ mod tests {
         assert!(end.is_none(), "{end:?}");
         assert_eq!(timeout(TEST_TIMEOUT, closed_rx.recv()).await.unwrap(), Some((true, 0)));
         drop(client);
+        timeout(TEST_TIMEOUT, http_task).await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn client_initiated_close_receives_the_close_reply() {
+        let server = WsIoServer::builder()
+            .disconnect_timeout(Duration::from_secs(60))
+            .build()
+            .unwrap();
+
+        server
+            .new_namespace_builder("/test")
+            .packet_codec(WsIoPacketCodec::Msgpack)
+            .register()
+            .unwrap();
+
+        let (mut client, http_task) = connect_client(&server).await;
+        timeout(TEST_TIMEOUT, client.next()).await.unwrap().unwrap().unwrap();
+        let init = WsIoPacketCodec::Msgpack.encode(&WsIoPacket::new_init(None)).unwrap();
+        client.send(Message::Binary(init)).await.unwrap();
+        // Ready leaves the server's outgoing queue empty.
+        timeout(TEST_TIMEOUT, client.next()).await.unwrap().unwrap().unwrap();
+
+        client.close(None).await.unwrap();
+        let reply = timeout(TEST_TIMEOUT, client.next()).await.unwrap().unwrap().unwrap();
+        assert!(matches!(reply, Message::Close(None)), "{reply:?}");
+        let end = timeout(TEST_TIMEOUT, client.next()).await.unwrap();
+        assert!(end.is_none(), "{end:?}");
         timeout(TEST_TIMEOUT, http_task).await.unwrap().unwrap();
     }
 
