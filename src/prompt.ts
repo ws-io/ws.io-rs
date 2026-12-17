@@ -35,7 +35,7 @@ interface ResolveValueOptions {
 }
 
 interface SelectItemsOptions {
-    all?: boolean;
+    all?: boolean | undefined;
     /** Checked from the start, so Enter takes every choice. */
     checked?: boolean;
     choices: readonly string[];
@@ -131,11 +131,11 @@ export async function resolveValue({
 /** The named choices, every choice with `all`, or the ones picked in a prompt; always in the order of `choices`. */
 export async function selectItems({
     all,
-    checked,
+    checked = false,
     choices,
     message,
     names,
-    required,
+    required = false,
 }: SelectItemsOptions) {
     assertCanSelect(all, names, message);
     if (names.length) {
