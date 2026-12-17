@@ -16,25 +16,12 @@ Event-based WebSocket client for ws.io with automatic reconnection, buffered emi
 cargo add wsio-client
 ```
 
+<!-- Drop this section if the crate has no optional features. -->
 ## Features
 
-No features are enabled by default.
+No features are enabled by default; `full` enables all of them except `tracing` and the TLS features other than `tls-rustls-webpki`.
 
-| Feature | Enables |
-| --- | --- |
-| `full` | Every feature below except `tracing`, `tls-native`, `tls-rustls`, and `tls-rustls-native` |
-| `packet-codec-cbor` | CBOR codec (MessagePack is always available and the default) |
-| `packet-codec-postcard` | Postcard codec |
-| `packet-transformer-lz4` | LZ4 packet compression |
-| `packet-transformer-zstd` | Zstandard packet compression |
-| `tls-native` | `wss://` with native-tls |
-| `tls-rustls` | `wss://` with rustls and no root certificates; pass a configuration to `tls_connector` |
-| `tls-rustls-native` | `wss://` with rustls and native root certificates |
-| `tls-rustls-webpki` | `wss://` with rustls and webpki root certificates |
-| `tracing` | `tracing` instrumentation |
-
-For rustls, enable a crypto provider in the application. When several providers are enabled,
-install the chosen process default before the first `wss://` connection.
+`tls-rustls` ships no root certificates; pass a configuration to `tls_connector`. For rustls, enable a crypto provider in the application. When several providers are enabled, install the chosen process default before the first `wss://` connection.
 
 ## License
 

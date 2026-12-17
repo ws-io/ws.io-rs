@@ -16,18 +16,10 @@ Shared packets, codecs, transformers, and errors for the ws.io server and client
 cargo add wsio-core
 ```
 
+<!-- Drop this section if the crate has no optional features. -->
 ## Features
 
-No features are enabled by default.
-
-| Feature | Enables |
-| --- | --- |
-| `full` | Every feature below except `tracing` |
-| `packet-codec-cbor` | CBOR codec (MessagePack is always available and the default) |
-| `packet-codec-postcard` | Postcard codec |
-| `packet-transformer-lz4` | LZ4 packet compression |
-| `packet-transformer-zstd` | Zstandard packet compression |
-| `tracing` | `tracing` instrumentation |
+No features are enabled by default; `full` enables all of them except `tracing`.
 
 ## License
 
