@@ -10,7 +10,7 @@ interface ConfirmOptions {
     default?: boolean;
     message: string;
     /** As --yes: agrees without asking. */
-    yes?: boolean;
+    yes?: boolean | undefined;
 }
 
 interface PickNamedOptions<T> {
@@ -24,14 +24,14 @@ interface ResolveValueOptions {
     /** The only accepted values, listed in the prompt. */
     choices?: readonly string[];
     /** Offered in the prompt, and used as is when there is no terminal to ask on. */
-    default?: string;
+    default?: string | undefined;
     env?: string;
     message: string;
     /** With false, nothing given and an empty answer resolve to undefined instead of failing. */
     required?: boolean;
     secret?: boolean;
     validate?: (value: string) => string | undefined;
-    value?: string;
+    value?: string | undefined;
 }
 
 interface SelectItemsOptions {

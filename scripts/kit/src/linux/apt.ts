@@ -31,7 +31,7 @@ export interface AptRepository {
 interface InstallPackagesOptions {
     /** Recommended packages are left out unless asked for: they pull in what the host does not need. */
     recommends?: boolean;
-    reinstall?: boolean;
+    reinstall?: boolean | undefined;
 }
 
 interface PurgeOptions {
