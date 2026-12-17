@@ -48,15 +48,16 @@ const program = new Command()
 async function checkCrateLicenses() {
     const { stdout } = await runParsed({ cwd: rootDir })`cargo metadata --no-deps --format-version 1`;
     const { packages } = JSON.parse(stdout) as { packages: Array<{ manifest_path: string; name: string; publish: null | string[] }> };
+    // An empty list is `publish = false`.
+    const published = packages.filter(({ publish }) => publish?.length !== 0);
+    // Unpublished workspaces may have no root LICENSE at all.
+    if (!published.length) return true;
     const rootLicense = await kitPaths.projectDir.join('LICENSE').readFile('utf8');
     const unlicensed: string[] = [];
     for (const {
         manifest_path: manifestPath,
         name,
-        publish,
-    } of packages) {
-        // An empty list is `publish = false`.
-        if (publish?.length === 0) continue;
+    } of published) {
         const license = await new Path(manifestPath).dirname().join('LICENSE').readFileIfExists('utf8');
         if (license !== rootLicense) unlicensed.push(name);
     }
