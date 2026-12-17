@@ -1,5 +1,3 @@
-import { lchown } from 'node:fs/promises';
-
 import { Path } from '@kikiutils/shared/classes/path';
 
 import { run } from './exec';
@@ -30,7 +28,7 @@ export async function backupFiles(paths: Iterable<Path>) {
         } of saved) {
             if (link !== undefined && stat) {
                 await path.replaceSymlink(link);
-                await lchown(path.value, stat.uid, stat.gid);
+                await path.lchown(stat.uid, stat.gid);
             } else if (data && stat) {
                 await path.replaceFile(
                     data,

@@ -30,7 +30,7 @@ interface Requirement {
     /** The lowest version the requirements already allow. */
     floor: string;
     /** The lowest rust-version among the packages declaring the dependency. */
-    rustVersion?: string;
+    rustVersion: string | undefined;
 }
 
 const crateIoSource = 'registry+https://github.com/rust-lang/crates.io-index';
