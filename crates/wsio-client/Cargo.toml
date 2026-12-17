@@ -64,7 +64,7 @@ workspace = true
 [features]
 default = []
 
-# Enables every feature.
+# Enables every feature except opt-in diagnostics (e.g. `tracing`) and mutually exclusive backends.
 full = [
   "packet-codec-cbor",
   "packet-codec-postcard",

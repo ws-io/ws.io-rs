@@ -60,7 +60,7 @@ workspace = true
 [features]
 default = []
 
-# Enables every feature.
+# Enables every feature except opt-in diagnostics (e.g. `tracing`) and mutually exclusive backends.
 full = []
 
 # Example:
