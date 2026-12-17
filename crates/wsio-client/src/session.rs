@@ -957,8 +957,8 @@ mod tests {
                     let _running = Running(running);
                     started_tx.send(()).unwrap();
                     if blocks {
-                        // Blocks its worker mid-poll, like CPU-bound work. With the fix, cleanup waits
-                        // out the bound instead of running the close hook first.
+                        // Blocks its worker mid-poll, like CPU-bound work. Cleanup must wait out the bound
+                        // instead of running the close hook first.
                         let _ = release_rx.lock().unwrap().recv_timeout(Duration::from_millis(100));
                     }
 

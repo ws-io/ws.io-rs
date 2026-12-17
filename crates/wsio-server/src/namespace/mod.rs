@@ -1047,7 +1047,7 @@ mod tests {
 
         assert_eq!(timeout(TEST_TIMEOUT, init_response_rx.recv()).await.unwrap(), Some(()));
 
-        // Prove the reader failure drops initialization, without shutdown cancellation masking the bug.
+        // Checked before shutdown, whose cancellation would also drop initialization.
         assert_eq!(
             timeout(TEST_TIMEOUT, init_alive_rx.recv())
                 .await
