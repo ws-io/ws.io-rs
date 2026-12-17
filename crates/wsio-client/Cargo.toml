@@ -89,7 +89,7 @@ tls-rustls-native = ["tokio-tungstenite/rustls-tls-native-roots"]
 tls-rustls-webpki = ["tokio-tungstenite/rustls-tls-webpki-roots"]
 tracing = [
   "dep:tracing",
-  "wsio-core/tracing"
+  "wsio-core/tracing",
 ]
 
 # =============================================================================

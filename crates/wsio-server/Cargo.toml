@@ -87,7 +87,7 @@ packet-transformer-lz4 = ["wsio-core/packet-transformer-lz4"]
 packet-transformer-zstd = ["wsio-core/packet-transformer-zstd"]
 tracing = [
   "dep:tracing",
-  "wsio-core/tracing"
+  "wsio-core/tracing",
 ]
 
 # =============================================================================
