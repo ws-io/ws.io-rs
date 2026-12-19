@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.1.0 - 2026-12-19T14:58:25Z
+
+[compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-server-v1.0.5...wsio-server-v1.1.0)
+
+### ✅ Tests
+
+- state the checked constraint instead of fix history in test comments ([7cce0e5](https://github.com/ws-io/ws.io-rs/commit/7cce0e56fc640875bcf33713457b06f4396033d9))
+
+### 🎨 Styles
+
+- *(cargo)* add the trailing comma to the tracing feature arrays ([66de8ee](https://github.com/ws-io/ws.io-rs/commit/66de8eeccf436a2cd3607697317cae5ca40d3eda))
+
+### 🏡 Chore
+
+- upgrade deps ([7194e9e](https://github.com/ws-io/ws.io-rs/commit/7194e9e1ea65fe5a771a3aa18ca1c4c7ca44bc93))
+- *(cargo)* sync the full feature comment with the template ([ba6539d](https://github.com/ws-io/ws.io-rs/commit/ba6539db82282ebc7200f2417be42735f2c4a4a1))
+- upgrade deps ([b27078e](https://github.com/ws-io/ws.io-rs/commit/b27078eb3130ebd7e75eb5000f27945b07fcdb5b))
+
+### 📖 Documentation
+
+- *(readme)* reduce crate features sections to one line and restore the template comment ([75b7015](https://github.com/ws-io/ws.io-rs/commit/75b701561c035a303fd0d617d03ef295f7a23a52))
+
+### 🚀 Enhancements
+
+- *(server)* expose connection room membership ([d5e770e](https://github.com/ws-io/ws.io-rs/commit/d5e770e4277e5e38a5b5279b00c62dcbacb3532f))
+
 ## 1.0.5 - 2026-12-16T16:18:43Z
 
 [compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-server-v1.0.4...wsio-server-v1.0.5)

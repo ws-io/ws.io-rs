@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.0.4 - 2026-12-19T14:58:25Z
+
+[compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-core-v2.0.3...wsio-core-v2.0.4)
+
+### 🏡 Chore
+
+- upgrade deps ([16501b6](https://github.com/ws-io/ws.io-rs/commit/16501b684115484f0b681cf46dadb7d4766664a5))
+- *(cargo)* sync the full feature comment with the template ([ba6539d](https://github.com/ws-io/ws.io-rs/commit/ba6539db82282ebc7200f2417be42735f2c4a4a1))
+
+### 📖 Documentation
+
+- *(readme)* reduce crate features sections to one line and restore the template comment ([75b7015](https://github.com/ws-io/ws.io-rs/commit/75b701561c035a303fd0d617d03ef295f7a23a52))
+
 ## 2.0.3 - 2026-12-16T16:18:43Z
 
 [compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-core-v2.0.2...wsio-core-v2.0.3)
