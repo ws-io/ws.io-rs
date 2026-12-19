@@ -622,6 +622,11 @@ impl WsIoServerConnection {
         self.id
     }
 
+    /// Cleanup empties the rooms before its close hook runs.
+    pub fn is_in_room(&self, room_name: impl AsRef<str>) -> bool {
+        self.joined_rooms.lock().contains(room_name.as_ref())
+    }
+
     pub fn is_ready(&self) -> bool {
         self.state.is(ConnectionState::Ready)
     }
@@ -645,6 +650,11 @@ impl WsIoServerConnection {
             #[cfg(feature = "tracing")]
             tracing::trace!(connection_id = self.id, room = %room_name, "connection joined room");
         }
+    }
+
+    /// Snapshot in no particular order. Cleanup empties the rooms before its close hook runs.
+    pub fn joined_rooms(&self) -> Vec<Arc<str>> {
+        self.joined_rooms.lock().iter().cloned().collect()
     }
 
     #[inline]
@@ -1428,6 +1438,23 @@ mod tests {
         assert_eq!(closes.load(Ordering::SeqCst), 1);
         assert_eq!(connection.server().unwrap().connection_count(), 0);
         assert_eq!(connection.state.get(), ConnectionState::Closed);
+    }
+
+    #[tokio::test]
+    async fn room_queries_follow_join_leave_and_cleanup() {
+        let (_server, connection, mut messages) = new_connection(|builder| builder);
+        ready(&connection, &mut messages).await;
+        connection.join(["a", "b", "c"]);
+        connection.leave(["b"]);
+        assert!(connection.is_in_room("a"));
+        assert!(!connection.is_in_room("b"));
+        let mut rooms = connection.joined_rooms();
+        rooms.sort_unstable();
+        assert_eq!(rooms, [Arc::from("a"), Arc::from("c")]);
+
+        timeout(TEST_TIMEOUT, connection.cleanup()).await.unwrap();
+        assert!(!connection.is_in_room("a"));
+        assert_eq!(connection.joined_rooms(), Vec::<Arc<str>>::new());
     }
 
     #[tokio::test]
