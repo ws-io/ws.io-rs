@@ -13,16 +13,16 @@ coverage = "llvm-cov --all-features --branch --color always --ignore-filename-re
 # Not --lcov: its exporter segfaults on branch-only records (rust-lang/rust#166337), e.g. #[async_trait] bodies.
 coverage-generate = "llvm-cov --all-features --branch --ignore-filename-regex=/\\.cargo/(registry|git)/ --codecov --output-path ./codecov.json --quiet"
 # Dylint checks; install cargo-dylint and dylint-link before use.
-dlint = "dylint --all --workspace -- --all-features --all-targets --message-format=short --quiet"
-dlint-fix = "dylint --all --workspace --fix -- --all-features --all-targets --message-format=short --quiet"
-format = "fmt --all -- --check"
-format-fix = "fmt --all"
+dlint = "dylint --all -- --all-features --all-targets --message-format=short --quiet"
+dlint-fix = "dylint --all --fix -- --all-features --all-targets --message-format=short --quiet"
+format = "fmt --check"
+format-fix = "fmt"
 lint = "clippy --all-features --all-targets --message-format=short --quiet"
 lint-fix = "clippy --all-features --all-targets --fix --message-format=short --quiet"
 lint-strict = "clippy --all-features --all-targets --quiet -- -D warnings"
 # Mordant checks; install mordant before use.
-mlint = "mordant --workspace --all-features --all-targets --message-format=short --quiet"
-mlint-fix = "mordant --workspace --all-features --all-targets --fix --message-format=short --quiet"
+mlint = "mordant --all-features --all-targets --message-format=short --quiet"
+mlint-fix = "mordant --all-features --all-targets --fix --message-format=short --quiet"
 
 [net]
 git-fetch-with-cli = true
