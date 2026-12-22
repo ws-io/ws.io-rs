@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.1.1 - 2026-12-22T01:22:51Z
+
+[compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-server-v1.1.0...wsio-server-v1.1.1)
+
+### 🏡 Chore
+
+- upgrade deps ([109810d](https://github.com/ws-io/ws.io-rs/commit/109810d65e94f39426d87fa34b0c8192f2b117b6))
+
+### 🔥 Performance
+
+- *(server)* copy request headers and URI so connections do not keep the Hyper read buffer alive ([4100ada](https://github.com/ws-io/ws.io-rs/commit/4100ada4c2a4c459d82c8dca5c72d9699bca4e76))
+
+### 🩹 Fixes
+
+- *(server)* close upgrades finishing during shutdown without a Disconnect packet ([3640f00](https://github.com/ws-io/ws.io-rs/commit/3640f000007376d18439cd5bd974b81fc1dd1d4a))
+
 ## 1.1.0 - 2026-12-19T14:58:25Z
 
 [compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-server-v1.0.5...wsio-server-v1.1.0)

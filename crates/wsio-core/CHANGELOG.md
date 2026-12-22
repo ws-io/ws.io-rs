@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.0.5 - 2026-12-22T01:22:51Z
+
+[compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-core-v2.0.4...wsio-core-v2.0.5)
+
+### 🏡 Chore
+
+- upgrade deps ([109810d](https://github.com/ws-io/ws.io-rs/commit/109810d65e94f39426d87fa34b0c8192f2b117b6))
+
+### 💅 Refactors
+
+- *(core)* drop an expect that cannot fail when writing small struct headers ([287be32](https://github.com/ws-io/ws.io-rs/commit/287be3290e015b4fc968069d82190d50ef4a362f))
+
 ## 2.0.4 - 2026-12-19T14:58:25Z
 
 [compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-core-v2.0.3...wsio-core-v2.0.4)

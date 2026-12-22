@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.2.3 - 2026-12-22T01:22:51Z
+
+[compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-client-v1.2.2...wsio-client-v1.2.3)
+
+### 🏡 Chore
+
+- upgrade deps ([109810d](https://github.com/ws-io/ws.io-rs/commit/109810d65e94f39426d87fa34b0c8192f2b117b6))
+
+### 🔥 Performance
+
+- *(client)* free the handshake state once connected instead of holding it for the whole connection ([b75d83d](https://github.com/ws-io/ws.io-rs/commit/b75d83df6e6f52f892adcca31968f7f323730c88))
+
 ## 1.2.2 - 2026-12-19T14:58:25Z
 
 [compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-client-v1.2.1...wsio-client-v1.2.2)
