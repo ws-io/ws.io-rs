@@ -106,7 +106,7 @@ kikiutils = { version = "1.6.0", features = ["atomic-enum-cell"] }
 num_enum = "0.7.6"
 parking_lot = "0.13.0"
 serde = "1.0.230"
-tokio = { version = "1.54.2", features = ["macros", "rt", "sync", "time"] }
+tokio = { version = "1.55.0", features = ["macros", "rt", "sync", "time"] }
 tokio-tungstenite = "0.30.0"
 tokio-util = "0.7.20"
 tracing = { version = "0.1.45", optional = true }
@@ -233,7 +233,7 @@ wsio-core.workspace = true
 [dev-dependencies]
 async-trait = "0.1.92"
 futures-util = { version = "0.3.34", default-features = false, features = ["async-await"] }
-tokio = { version = "1.54.2", features = ["rt-multi-thread", "test-util"] }
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "test-util"] }
 
 # -----------------------------------------------------------------------------
 # Target-specific development dependencies

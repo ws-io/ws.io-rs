@@ -112,7 +112,7 @@ serde_repr = "0.1.21"
 simdutf8 = "0.1.5"
 smallvec = { version = "1.16.7", features = ["union"] }
 thiserror = "2.0.21"
-tokio = { version = "1.54.2", features = ["macros", "rt", "sync", "time"] }
+tokio = { version = "1.55.0", features = ["macros", "rt", "sync", "time"] }
 tokio-util = "0.7.20"
 tracing = { version = "0.1.45", optional = true }
 tungstenite = { version = "0.30.0", default-features = false }
@@ -237,7 +237,7 @@ zstd = { version = "0.14.5", default-features = false, optional = true }
 # Test/example/bench-only dependencies.
 [dev-dependencies]
 futures-util = { version = "0.3.34", default-features = false, features = ["async-await"] }
-tokio = { version = "1.54.2", features = ["test-util"] }
+tokio = { version = "1.55.0", features = ["test-util"] }
 
 # -----------------------------------------------------------------------------
 # Target-specific development dependencies
