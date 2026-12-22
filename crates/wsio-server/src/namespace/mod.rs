@@ -16,10 +16,7 @@ use foldhash::{
     HashMap,
     fast::RandomState,
 };
-use futures_util::{
-    SinkExt,
-    StreamExt,
-};
+use futures_util::StreamExt;
 use http::{
     HeaderMap,
     HeaderValue,
@@ -62,10 +59,7 @@ use crate::{
     WsIoServer,
     connection::WsIoServerConnection,
     core::{
-        error::{
-            WsIoError,
-            WsIoResult,
-        },
+        error::WsIoResult,
         packet::WsIoPacket,
         traits::task::spawner::TaskSpawner,
         transport::{
@@ -135,12 +129,7 @@ impl WsIoServerNamespace {
         })
     }
 
-    async fn handle_upgraded_request(
-        self: &Arc<Self>,
-        headers: HeaderMap,
-        request_uri: Uri,
-        upgraded: Upgraded,
-    ) -> WsIoResult<()> {
+    async fn handle_upgraded_request(self: &Arc<Self>, headers: HeaderMap, request_uri: Uri, upgraded: Upgraded) {
         #[cfg(feature = "tracing")]
         tracing::debug!(
             namespace = self.config.path,
@@ -168,21 +157,11 @@ impl WsIoServerNamespace {
             select! {
                 biased;
                 () = self.cancel_token.cancelled() => {},
-                result = timeout(self.config.settings.disconnect_timeout, async {
-                    ws_stream
-                        .send(self.encode_packet_to_message(&WsIoPacket::new_disconnect()).await?)
-                        .await?;
-
-                    let _ = ws_stream.close(None).await;
-                    Ok::<(), WsIoError>(())
-                }) => {
-                    if let Ok(result) = result {
-                        result?;
-                    }
-                },
+                // Without a Disconnect packet, which would stop the client from reconnecting after a restart.
+                _ = timeout(self.config.settings.disconnect_timeout, ws_stream.close(None)) => {},
             }
 
-            return Ok(());
+            return;
         }
 
         let (connection, message_rx) = WsIoServerConnection::new(headers, Arc::clone(self), request_uri);
@@ -303,7 +282,6 @@ impl WsIoServerNamespace {
 
         #[cfg(feature = "tracing")]
         tracing::debug!(connection_id = connection.id(), "server connection stopped");
-        Ok(())
     }
 
     async fn shutdown_inner(self: &Arc<Self>) {
@@ -397,14 +375,7 @@ impl WsIoServerNamespace {
 
             match upgrade_result {
                 Ok(Ok(upgraded)) => {
-                    if let Err(_err) = namespace.handle_upgraded_request(headers, request_uri, upgraded).await {
-                        #[cfg(feature = "tracing")]
-                        tracing::debug!(
-                            namespace = namespace.config.path,
-                            error = &_err as &(dyn std::error::Error + 'static),
-                            "upgraded request handling failed"
-                        );
-                    }
+                    namespace.handle_upgraded_request(headers, request_uri, upgraded).await;
                 },
                 Ok(Err(_err)) => {
                     #[cfg(feature = "tracing")]
@@ -564,19 +535,32 @@ mod tests {
     use anyhow::bail;
     use async_trait::async_trait;
     use bytes::Bytes;
-    use futures_util::poll;
+    use futures_util::{
+        SinkExt,
+        poll,
+    };
     use http::StatusCode;
-    use hyper::server::conn::http1;
+    use hyper::{
+        body::Incoming,
+        server::conn::http1,
+        service::{
+            Service,
+            service_fn,
+        },
+    };
     use tokio_tungstenite::client_async;
 
     use super::*;
     use crate::{
-        core::packet::{
-            WsIoPacketType,
-            codecs::WsIoPacketCodec,
-            transformers::{
-                WsIoPacketTransformer,
-                custom::WsIoPacketCustomTransformer,
+        core::{
+            error::WsIoError,
+            packet::{
+                WsIoPacketType,
+                codecs::WsIoPacketCodec,
+                transformers::{
+                    WsIoPacketTransformer,
+                    custom::WsIoPacketCustomTransformer,
+                },
             },
         },
         test_support::{
@@ -950,6 +934,49 @@ mod tests {
         let end = timeout(TEST_TIMEOUT, client.next()).await.unwrap();
         assert!(end.is_none(), "{end:?}");
         assert_eq!(timeout(TEST_TIMEOUT, closed_rx.recv()).await.unwrap(), Some((true, 0)));
+        drop(client);
+        timeout(TEST_TIMEOUT, http_task).await.unwrap().unwrap();
+    }
+
+    // Clients never reconnect after a Disconnect packet, so a restart would strand the ones that were connecting.
+    #[tokio::test]
+    async fn upgrade_finishing_during_shutdown_is_closed_without_a_disconnect_packet() {
+        let server = WsIoServer::builder().build().unwrap();
+        let namespace = server.new_namespace_builder("/test").register().unwrap();
+        let (server_io, client_io) = tokio::io::duplex(4096);
+        let service = server.service();
+        let stopping_namespace = Arc::clone(&namespace);
+        let http_task = tokio::task::spawn(async move {
+            http1::Builder::new()
+                .serve_connection(
+                    TokioIo::new(server_io),
+                    service_fn(move |request: Request<Incoming>| {
+                        let response = service.call(request);
+                        let namespace = Arc::clone(&stopping_namespace);
+                        async move {
+                            let response = response.await;
+                            // Shutdown closes the tracker before it cancels the token; stop between the two.
+                            assert!(namespace.connection_task_tracker.close());
+                            response
+                        }
+                    }),
+                )
+                .with_upgrades()
+                .await
+                .unwrap();
+        });
+
+        let (mut client, _) = timeout(
+            TEST_TIMEOUT,
+            client_async("ws://localhost/ws.io?namespace=/test", client_io),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        let message = timeout(TEST_TIMEOUT, client.next()).await.unwrap().unwrap().unwrap();
+        assert!(matches!(message, Message::Close(_)), "{message:?}");
+        assert_eq!(namespace.connection_count(), 0);
         drop(client);
         timeout(TEST_TIMEOUT, http_task).await.unwrap().unwrap();
     }
