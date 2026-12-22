@@ -18,7 +18,7 @@
   "devDependencies": {
     "@antfu/eslint-config": "^10.0.0",
     "@commander-js/extra-typings": "^15.1.0",
-    "@kikiutils/eslint-config": "^12.5.0",
+    "@kikiutils/eslint-config": "^12.5.1",
     "@kikiutils/scripts-kit": "workspace:*",
     "@kikiutils/shared": "^25.2.0",
     "@kikiutils/tsconfigs": "^8.1.1",

@@ -6,7 +6,7 @@
       "devDependencies": {
         "@antfu/eslint-config": "^10.0.0",
         "@commander-js/extra-typings": "^15.1.0",
-        "@kikiutils/eslint-config": "^12.5.0",
+        "@kikiutils/eslint-config": "^12.5.1",
         "@kikiutils/scripts-kit": "workspace:*",
         "@kikiutils/shared": "^25.2.0",
         "@kikiutils/tsconfigs": "^8.1.1",
@@ -149,7 +149,7 @@
 
     "@keyv/serialize": ["@keyv/serialize@1.1.1", "", {}, "sha512-dXn3FZhPv0US+7dtJsIi2R+c7qWYiReoEh5zUntWCf4oSpMNib8FDhSoed6m3QyZdx5hK7iLFkYk3rNxwt8vTA=="],
 
-    "@kikiutils/eslint-config": ["@kikiutils/eslint-config@12.5.0", "", { "dependencies": { "@kikiutils/eslint-plugin-vue": "^10.10.0", "@typescript-eslint/eslint-plugin": "^8.76.0", "eslint-plugin-better-tailwindcss": "^4.12.0", "eslint-plugin-format": "^2.0.1", "eslint-plugin-promise": "^7.3.0", "eslint-plugin-typefest": "^1.7.1", "vue-eslint-parser": "^10.5.1" }, "peerDependencies": { "@antfu/eslint-config": "^10.0.0", "eslint": "^10.13.0", "tailwindcss": "^4.3.3", "ts-extras": "^3.0.0", "type-fest": "^6.0.3", "typescript": "^6.0.3" }, "optionalPeers": ["eslint", "tailwindcss"] }, "sha512-n0ZdSC/zea+IsORPUFttBn4PmI7nbDhkHuXh2A+dyzkK6W2cqGmQQvHht4LAOapeoBHZwoDl9v/6VJIRhZIw7A=="],
+    "@kikiutils/eslint-config": ["@kikiutils/eslint-config@12.5.1", "", { "dependencies": { "@kikiutils/eslint-plugin-vue": "^10.13.0", "@typescript-eslint/eslint-plugin": "^8.76.0", "eslint-plugin-better-tailwindcss": "^4.12.0", "eslint-plugin-format": "^2.0.1", "eslint-plugin-promise": "^7.3.0", "eslint-plugin-typefest": "^1.7.1", "vue-eslint-parser": "^10.5.1" }, "peerDependencies": { "@antfu/eslint-config": "^10.0.0", "eslint": "^10.13.0", "tailwindcss": "^4.3.3", "ts-extras": "^3.0.0", "type-fest": "^6.0.3", "typescript": "^6.0.3" }, "optionalPeers": ["eslint", "tailwindcss"] }, "sha512-tUo1EJg9OM5TRwixmGeVHYO2uWSSB+pPj+LCovD+XjTjS9fadhCaMWlH94/IebIno97xNt7u+DoxmyTwlJSprQ=="],
 
     "@kikiutils/eslint-plugin-vue": ["@kikiutils/eslint-plugin-vue@10.13.0", "", { "dependencies": { "@eslint-community/eslint-utils": "^4.9.1", "natural-compare": "^1.4.0", "nth-check": "^2.1.1", "postcss-selector-parser": "^7.1.7", "semver": "^7.8.5", "xml-name-validator": "^5.0.0" }, "peerDependencies": { "@stylistic/eslint-plugin": "^2.0.0 || ^3.0.0 || ^4.0.0 || ^5.0.0 || ^6.0.0", "@typescript-eslint/parser": "^7.0.0 || ^8.0.0", "eslint": "^8.57.0 || ^9.0.0 || ^10.0.0", "vue-eslint-parser": "^10.5.1" }, "optionalPeers": ["@stylistic/eslint-plugin", "@typescript-eslint/parser"] }, "sha512-tS4DN5Y2rwiKI2/e+IneyRpQd90GvDEl+eOk0MP9Ow71gngR3lBgRJ/FNQ6Qkpb8z6X4J2wsxbKJgo8TYeD3XA=="],
 
