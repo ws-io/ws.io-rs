@@ -1,4 +1,4 @@
-// Usage: scripts/kit/run.sh scripts/lint.ts [-a] [-f [-k]]
+// Usage: scripts/kit/run.sh scripts/lint.ts [-a] [-f [-k]] [-p <crate...>]
 
 import { Command } from '@commander-js/extra-typings';
 import * as kitPaths from '@kikiutils/scripts-kit/constants/paths';
@@ -42,7 +42,18 @@ const program = new Command()
     .option('-a', `also cover ${windowsMsvcTarget} through cargo-xwin; with -f, imports are removed only when no target uses them`)
     .option('-f', 'apply fixes instead of reporting')
     .option('-k', 'with -f, keep imports reported as unused, e.g. while cfg-specific code is still being written')
+    .option('-p <crate...>', 'limit Rust checks and fixes to these workspace crates, e.g. while others do not compile')
     .parse();
+
+const options = program.opts();
+// The cargo aliases select no crates themselves.
+const packageArgs = options.p?.flatMap((name) => [
+    '-p',
+    name,
+]) ?? ['--workspace'];
+
+// `cargo fmt` spells the whole workspace `--all`.
+const formatArgs = options.p ? packageArgs : ['--all'];
 
 /** Comparing contents also catches checkouts without symlink support, where the link is a text file holding its target path. */
 async function checkCrateLicenses() {
@@ -72,13 +83,18 @@ async function checkTarget(target: Target) {
         targetArgs,
     } = await setupTarget(target);
 
+    const args = [
+        ...targetArgs,
+        ...packageArgs,
+    ];
+
     const passed = [
-        await runCheck(`Dylint for ${target}`, env, 'dlint', targetArgs),
-        await runCheck(`Clippy for ${target}`, env, 'lint', targetArgs),
+        await runCheck(`Dylint for ${target}`, env, 'dlint', args),
+        await runCheck(`Clippy for ${target}`, env, 'lint', args),
     ];
 
     // Mordant cross-target support has not been verified; keep it to the host.
-    if (target === 'host') passed.push(await runCheck('Mordant', env, 'mlint', targetArgs));
+    if (target === 'host') passed.push(await runCheck('Mordant', env, 'mlint', args));
 
     return !passed.includes(false);
 }
@@ -120,6 +136,7 @@ async function fixTarget(target: Target, keepUnusedImports: boolean) {
 
     const fixArgs = [
         ...targetArgs,
+        ...packageArgs,
         '--allow-dirty',
         '--allow-staged',
     ];
@@ -134,7 +151,7 @@ async function fixTarget(target: Target, keepUnusedImports: boolean) {
     }
 
     logger.info('Formatting Rust sources...');
-    await cargo`cargo format-fix`;
+    await cargo`cargo format-fix ${formatArgs}`;
 }
 
 /** Keyed by the position of each unused item: a grouped use is reported as one message on one target and per item on another, but each item keeps its own span. */
@@ -147,7 +164,7 @@ async function listUnusedImports(target: Target) {
     const { stdout } = await runParsed({
         cwd: rootDir,
         env,
-    })`cargo check ${targetArgs} --all-features --all-targets --message-format=json --quiet`;
+    })`cargo check ${targetArgs} ${packageArgs} --all-features --all-targets --message-format=json --quiet`;
 
     const unused = new Set<string>();
     for (const line of stdout.split('\n')) {
@@ -206,8 +223,6 @@ async function setupTarget(target: Target): Promise<{ env: Env; targetArgs: stri
     };
 }
 
-const options = program.opts();
-
 if (options.k && !options.f) throw new Error('-k only applies with -f; add -f to apply fixes while keeping unused imports.');
 
 const bun = runInherited({ cwd: rootDir });
@@ -223,7 +238,7 @@ if (options.f) {
     const passed = [await checkTarget('host')];
     if (options.a) passed.push(await checkTarget('windows'));
     logger.info('Checking formatting...');
-    passed.push(await runCheck('rustfmt', process.env, 'format', []));
+    passed.push(await runCheck('rustfmt', process.env, 'format', formatArgs));
     logger.info('Checking crate licenses...');
     passed.push(await checkCrateLicenses());
     logger.info('Running the scripts\' lints...');
