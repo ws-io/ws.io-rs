@@ -320,6 +320,11 @@ impl WsIoClientRuntime {
             result = Box::pin(connection_attempt) => result?,
         };
 
+        #[cfg(target_os = "linux")]
+        socket2::SockRef::from(ws_stream.get_ref().get_ref())
+            .set_tcp_user_timeout(self.config.tcp_user_timeout)
+            .map_err(tokio_tungstenite::tungstenite::Error::Io)?;
+
         #[cfg(feature = "tracing")]
         tracing::debug!("WebSocket connection established");
 
@@ -727,6 +732,48 @@ mod tests {
             client.emit::<()>("", None).await,
             Err(WsIoError::EmptyEventName)
         ));
+    }
+
+    /// A peer that never reads closes its receive window, which stalls the connection like a dead
+    /// network does.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn stalled_connection_is_replaced_after_the_tcp_user_timeout() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let client = WsIoClient::builder(format!("ws://{address}/test"))
+            .unwrap()
+            .disconnect_timeout(Duration::ZERO)
+            .reconnect_delay(Duration::ZERO)
+            .tcp_user_timeout(Duration::from_millis(500))
+            .build()
+            .unwrap();
+
+        timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
+        let mut stalled = accept(&listener).await;
+        send_packet(&mut stalled, &client, &WsIoPacket::new_init(None)).await;
+        assert!(matches!(
+            recv_packet(&mut stalled, &client).await.r#type,
+            WsIoPacketType::Init
+        ));
+
+        send_packet(&mut stalled, &client, &WsIoPacket::new_ready()).await;
+        let payload = "x".repeat(1024 * 1024);
+        for _ in 0..32 {
+            timeout(TEST_TIMEOUT, client.emit("flood", Some(&payload)))
+                .await
+                .unwrap()
+                .unwrap();
+        }
+
+        // Held open, so only the timeout can end it. The kernel checks it at backed-off probes.
+        timeout(Duration::from_secs(10), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+
+        drop(stalled);
+        timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
     }
 
     #[tokio::test]

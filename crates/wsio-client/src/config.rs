@@ -69,6 +69,7 @@ pub(crate) struct WsIoClientConfig {
     pub(crate) reconnect_delay: Duration,
     #[debug("{:?}", request_modifier.as_ref().map(|_| "<modifier>"))]
     pub(crate) request_modifier: Option<RequestModifier>,
+    pub(crate) tcp_user_timeout: Option<Duration>,
     #[cfg(any(
         feature = "tls-native",
         feature = "tls-rustls",

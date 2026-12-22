@@ -126,7 +126,7 @@ wsio-core.workspace = true
 
 # Linux-only deps.
 [target.'cfg(target_os = "linux")'.dependencies]
-
+socket2 = { version = "0.6.7", features = ["all"] }
 
 # macOS-only deps.
 [target.'cfg(target_os = "macos")'.dependencies]

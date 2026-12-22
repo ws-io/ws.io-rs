@@ -122,6 +122,7 @@ impl WsIoClientBuilder {
                 max_reconnect_delay: None,
                 reconnect_delay: Duration::from_secs(1),
                 request_modifier: None,
+                tcp_user_timeout: Some(Duration::from_secs(30)),
                 #[cfg(any(
                     feature = "tls-native",
                     feature = "tls-rustls",
@@ -274,6 +275,17 @@ impl WsIoClientBuilder {
         self.connect_url.set_path(&resolve_path(request_path.as_ref())?);
 
         Ok(self)
+    }
+
+    /// Closes and reconnects a connection whose sent data stays unacknowledged this long, such as
+    /// after the network drops, or whose peer keeps its receive window closed this long. Without it,
+    /// Linux gives up only after about 15 minutes. [`Self::ping_interval`] sends the data that
+    /// detects this on an idle connection. `None` keeps the system default.
+    ///
+    /// Linux only (`TCP_USER_TIMEOUT`); ignored elsewhere.
+    pub fn tcp_user_timeout(mut self, duration: impl Into<Option<Duration>>) -> Self {
+        self.config.tcp_user_timeout = duration.into();
+        self
     }
 
     /// Replaces the TLS setup the enabled TLS feature would build for `wss://` URLs, e.g. to
