@@ -22,6 +22,7 @@ use futures_util::{
 };
 use http::{
     HeaderMap,
+    HeaderValue,
     Request,
     StatusCode,
     Uri,
@@ -375,8 +376,8 @@ impl WsIoServerNamespace {
             return Err(StatusCode::INTERNAL_SERVER_ERROR);
         };
 
-        let headers = mem::take(request.headers_mut());
-        let request_uri = mem::take(request.uri_mut());
+        let (headers, request_uri) =
+            detach_request_metadata(mem::take(request.headers_mut()), mem::take(request.uri_mut()));
 
         #[cfg(feature = "tracing")]
         tracing::trace!(
@@ -536,6 +537,20 @@ impl WsIoServerNamespace {
     ) -> WsIoServerNamespaceBroadcastOperator {
         WsIoServerNamespaceBroadcastOperator::new(Arc::clone(self)).to(room_names)
     }
+}
+
+/// Hyper parses a request into slices of its read buffer, so keeping them would hold the whole buffer for as long as the
+/// connection lives.
+fn detach_request_metadata(mut headers: HeaderMap, uri: Uri) -> (HeaderMap, Uri) {
+    for value in headers.values_mut() {
+        if let Ok(mut detached) = HeaderValue::from_bytes(value.as_bytes()) {
+            detached.set_sensitive(value.is_sensitive());
+            *value = detached;
+        }
+    }
+
+    let uri = uri.to_string().parse().unwrap_or(uri);
+    (headers, uri)
 }
 
 #[cfg(test)]
@@ -937,6 +952,32 @@ mod tests {
         assert_eq!(timeout(TEST_TIMEOUT, closed_rx.recv()).await.unwrap(), Some((true, 0)));
         drop(client);
         timeout(TEST_TIMEOUT, http_task).await.unwrap().unwrap();
+    }
+
+    #[test]
+    fn detached_request_metadata_releases_the_read_buffer() {
+        let buffer = Bytes::from(b"/ws.io?namespace=/test secret \xE9t\xE9".to_vec());
+        let mut secret = HeaderValue::from_maybe_shared(buffer.slice(23..29)).unwrap();
+        secret.set_sensitive(true);
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", secret);
+        headers.append("x-name", HeaderValue::from_maybe_shared(buffer.slice(30..)).unwrap());
+        headers.append("x-name", HeaderValue::from_static(""));
+        let uri = Uri::from_maybe_shared(buffer.slice(..22)).unwrap();
+        let (expected_headers, expected_uri) = (headers.clone(), uri.to_string());
+
+        let (headers, uri) = detach_request_metadata(headers, uri);
+        assert_eq!(headers, expected_headers);
+        assert!(headers["authorization"].is_sensitive());
+        assert!(!headers["x-name"].is_sensitive());
+        assert_eq!(uri, expected_uri.as_str());
+        drop(expected_headers);
+        assert!(buffer.is_unique());
+
+        for uri in ["*", "/", "http://localhost/ws.io?a=%2F", "localhost:80"] {
+            let (_, detached) = detach_request_metadata(HeaderMap::new(), uri.parse().unwrap());
+            assert_eq!(detached, uri.parse::<Uri>().unwrap());
+        }
     }
 
     #[tokio::test]
