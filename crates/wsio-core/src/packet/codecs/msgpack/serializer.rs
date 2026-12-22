@@ -242,8 +242,8 @@ impl<'a> serde::Serializer for Serializer<'a> {
 
     #[inline]
     fn serialize_struct(self, _name: &'static str, len: usize) -> anyhow::Result<Self::SerializeStruct, Error> {
-        if len < 16 {
-            let marker = Marker::FixMap(u8::try_from(len).expect("small map length")).to_u8();
+        if let Ok(len @ 0..16) = u8::try_from(len) {
+            let marker = Marker::FixMap(len).to_u8();
             self.0.write_all(&[marker]).map_err(data_write_error)?;
         } else {
             write_map_len(self.0, wire_field_len(len))?;
