@@ -316,7 +316,8 @@ impl WsIoClientRuntime {
         let (ws_stream, _) = select! {
             biased;
             () = cancel_token.cancelled() => return Ok(false),
-            result = connection_attempt => result?,
+            // Boxed so its handshake state is freed here instead of staying in this future until the connection ends.
+            result = Box::pin(connection_attempt) => result?,
         };
 
         #[cfg(feature = "tracing")]
