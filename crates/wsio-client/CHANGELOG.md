@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.0 - 2026-12-22T14:07:26Z
+
+[compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-client-v1.2.3...wsio-client-v1.3.0)
+
+### 🚀 Enhancements
+
+- *(client)* reconnect stalled connections after a TCP user timeout on Linux ([5389402](https://github.com/ws-io/ws.io-rs/commit/5389402b89094d1bb78da3c0d2a84b95834fbe4b))
+
 ## 1.2.3 - 2026-12-22T01:22:51Z
 
 [compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-client-v1.2.2...wsio-client-v1.2.3)
