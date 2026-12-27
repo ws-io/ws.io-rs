@@ -55,15 +55,20 @@ export async function extractTar(archive: Uint8Array, filename: string, dir: Pat
 }
 
 /**
- * Replaces the directory with the tree an archive holds, not unpacked over it: files a release dropped would stay. `prepare` gets the extraction directory, checks or adjusts it, and returns the tree to install; by default the whole extraction.
+ * Replaces the directory with the tree an archive holds, not unpacked over it: files a release dropped would stay. `prepare` gets the extraction directory, checks or adjusts it, and returns the tree to install; by default the whole extraction. Without an entry for its root in the archive, the whole extraction gets the mode of the directory it replaces, or 0755 for a new one.
  */
 export async function replaceDirectoryFromArchive(dir: Path, archive: Uint8Array, filename: string, prepare?: (extractedDir: Path) => Promise<Path>) {
     // Next to the directory, so the swap is a rename on one file system.
     await using stagingDir = await Path.mkdtempDisposable(`${dir.value}.tmp-`);
-    await extractTar(archive, filename, stagingDir);
-    const tree = await prepare?.(stagingDir) ?? stagingDir;
+    // Not the staging directory itself, which only its owner can read: an archive without an entry for its root would leave that mode on the installed directory.
+    const extractedDir = stagingDir.join('extracted');
+    const installed = await dir.stat({ throwIfNoEntry: false });
+    // With owner access, which extracting into it and renaming it need.
+    await extractedDir.makeDirectory(installed?.isDirectory() ? (installed.mode & 0o7777) | 0o700 : 0o755);
+    await extractTar(archive, filename, extractedDir);
+    const tree = await prepare?.(extractedDir) ?? extractedDir;
     // Checked before the installed tree goes.
-    if (!await tree.isDirectory()) throw new Error(`${filename} has no ${stagingDir.relative(tree).value} directory; ${dir.value} is left as it was.`);
+    if (!await tree.isDirectory()) throw new Error(`${filename} has no ${extractedDir.relative(tree).value} directory; ${dir.value} is left as it was.`);
     await dir.remove();
     await tree.rename(dir);
 }

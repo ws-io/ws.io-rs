@@ -22,11 +22,11 @@
   },
   "dependencies": {
     "@commander-js/extra-typings": "^15.1.0",
-    "@inquirer/prompts": "^10.0.1",
-    "@kikiutils/shared": "^25.2.0",
-    "axios": "^1.22.0",
+    "@inquirer/prompts": "^10.0.2",
+    "@kikiutils/shared": "^26.0.0",
+    "axios": "^1.23.0",
     "commander": "^15.1.0",
     "execa": "^10.2.1",
-    "ts-extras": "^3.0.1"
+    "ts-extras": "^3.1.0"
   }
 }
