@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.1.2 - 2026-12-27T07:07:20Z
+
+[compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-server-v1.1.1...wsio-server-v1.1.2)
+
+### 🏡 Chore
+
+- upgrade deps ([ac9a1cd](https://github.com/ws-io/ws.io-rs/commit/ac9a1cdc9556754e885236ece9440a171b690162))
+- upgrade deps ([b114294](https://github.com/ws-io/ws.io-rs/commit/b1142948bae840ada8516db81d47ca89c0a6ff5d))
+
+### 💅 Refactors
+
+- apply lint fixes across crates ([1276ff0](https://github.com/ws-io/ws.io-rs/commit/1276ff030bb43bc3f97bcdcdfccdc0511a5a0adc))
+
 ## 1.1.1 - 2026-12-22T01:22:51Z
 
 [compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-server-v1.1.0...wsio-server-v1.1.1)

@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.0.6 - 2026-12-27T07:07:20Z
+
+[compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-core-v2.0.5...wsio-core-v2.0.6)
+
+### 🏡 Chore
+
+- *(core)* upgrade lz4_flex to 1.0.0 and drop its removed safety features ([168beae](https://github.com/ws-io/ws.io-rs/commit/168beaefbcefdc3698d941547ace210ee08b2682))
+- upgrade deps ([b114294](https://github.com/ws-io/ws.io-rs/commit/b1142948bae840ada8516db81d47ca89c0a6ff5d))
+
+### 💅 Refactors
+
+- apply lint fixes across crates ([1276ff0](https://github.com/ws-io/ws.io-rs/commit/1276ff030bb43bc3f97bcdcdfccdc0511a5a0adc))
+- *(core)* derive compression algorithm decoding with num_enum ([6658cd3](https://github.com/ws-io/ws.io-rs/commit/6658cd345162683ae45b6bdf6f75501bcf70b6c3))
+
 ## 2.0.5 - 2026-12-22T01:22:51Z
 
 [compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-core-v2.0.4...wsio-core-v2.0.5)
