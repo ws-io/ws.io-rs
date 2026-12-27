@@ -94,7 +94,7 @@ tracing = ["dep:tracing"]
 
 [dependencies]
 anyhow = "1.0.105"
-async-trait = "0.1.92"
+async-trait = "0.1.95"
 bytes = { version = "1.12.2", features = ["serde"] }
 ciborium = { version = "0.2.2", optional = true }
 ciborium-ll = { version = "0.2.2", optional = true }
@@ -111,12 +111,12 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_repr = "0.1.21"
 simdutf8 = "0.1.5"
 smallvec = { version = "1.16.7", features = ["union"] }
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 tokio = { version = "1.55.0", features = ["macros", "rt", "sync", "time"] }
 tokio-util = "0.7.20"
 tracing = { version = "0.1.45", optional = true }
 tungstenite = { version = "0.30.0", default-features = false }
-zstd = { version = "0.14.5", default-features = false, optional = true }
+zstd = { version = "0.14.6", default-features = false, optional = true }
 
 # -----------------------------------------------------------------------------
 # OS / family-specific dependencies
