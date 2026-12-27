@@ -102,7 +102,7 @@ derive_more = { version = "2.1.1", features = ["debug"] }
 erased-serde = "0.4.12"
 foldhash = "0.2.0"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
-lz4_flex = { version = "0.14.2", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"], optional = true }
+lz4_flex = { version = "1.0.0", default-features = false, features = ["std"], optional = true }
 parking_lot = "0.13.0"
 postcard = { version = "1.2.0", default-features = false, features = ["use-std"], optional = true }
 rmp = "0.8.15"
