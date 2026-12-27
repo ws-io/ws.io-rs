@@ -34,10 +34,7 @@ use serde::{
     },
 };
 
-use super::{
-    MAX_LENGTH_HEADER,
-    wire_field_len,
-};
+use super::MAX_LENGTH_HEADER;
 use crate::packet::codecs::bounded::{
     BoundedPayloadWriter,
     DeferredPayload,
@@ -192,7 +189,7 @@ impl<'a> serde::Serializer for Serializer<'a> {
     #[inline]
     fn serialize_seq(self, len: Option<usize>) -> anyhow::Result<Self::SerializeSeq, Error> {
         if let Some(len) = len {
-            write_array_len(self.0, wire_field_len(len))?;
+            write_array_len(self.0, super::wire_field_len(len))?;
             Ok(Collection::Known(self.0))
         } else {
             Ok(Collection::Deferred(
@@ -203,7 +200,7 @@ impl<'a> serde::Serializer for Serializer<'a> {
     }
 
     fn serialize_tuple(self, len: usize) -> anyhow::Result<Self::SerializeTuple, Error> {
-        write_array_len(self.0, wire_field_len(len))?;
+        write_array_len(self.0, super::wire_field_len(len))?;
         Ok(Compound(self.0))
     }
 
@@ -230,7 +227,7 @@ impl<'a> serde::Serializer for Serializer<'a> {
     #[inline]
     fn serialize_map(self, len: Option<usize>) -> anyhow::Result<Self::SerializeMap, Error> {
         if let Some(len) = len {
-            write_map_len(self.0, wire_field_len(len))?;
+            write_map_len(self.0, super::wire_field_len(len))?;
             Ok(Collection::Known(self.0))
         } else {
             Ok(Collection::Deferred(
@@ -246,7 +243,7 @@ impl<'a> serde::Serializer for Serializer<'a> {
             let marker = Marker::FixMap(len).to_u8();
             self.0.write_all(&[marker]).map_err(data_write_error)?;
         } else {
-            write_map_len(self.0, wire_field_len(len))?;
+            write_map_len(self.0, super::wire_field_len(len))?;
         }
 
         Ok(Compound(self.0))
@@ -296,7 +293,7 @@ impl<'a> serde::Serializer for Serializer<'a> {
 
         let mut header = [0; MAX_LENGTH_HEADER];
         let mut tail = header.as_mut_slice();
-        write_str_len(&mut tail, wire_field_len(payload.len())).expect("space for the string length");
+        write_str_len(&mut tail, super::wire_field_len(payload.len())).expect("space for the string length");
         let len = MAX_LENGTH_HEADER - tail.len();
         payload.finish(&header[..len]).map_err(data_write_error)
     }

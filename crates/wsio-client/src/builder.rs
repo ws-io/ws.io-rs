@@ -403,10 +403,7 @@ mod tests {
             ("ws://localhost/test", "/a/../b"),
         ] {
             let result = WsIoClient::builder(url).and_then(|builder| builder.request_path(request_path));
-            assert!(
-                matches!(result, Err(WsIoError::InvalidConfig { .. })),
-                "{url:?} {request_path:?}"
-            );
+            std::assert_matches!(result, Err(WsIoError::InvalidConfig { .. }), "{url:?} {request_path:?}");
         }
     }
 
@@ -426,9 +423,9 @@ mod tests {
 
             builder.build().unwrap();
         } else if cfg!(feature = "tls-rustls") {
-            assert!(matches!(builder.unwrap().build(), Err(WsIoError::InvalidConfig { .. })));
+            std::assert_matches!(builder.unwrap().build(), Err(WsIoError::InvalidConfig { .. }));
         } else {
-            assert!(matches!(builder, Err(WsIoError::InvalidConfig { .. })));
+            std::assert_matches!(builder, Err(WsIoError::InvalidConfig { .. }));
         }
 
         // Tokio-tungstenite fails every wss:// connection attempt through a plain connector.
@@ -446,11 +443,7 @@ mod tests {
                     .build()
             };
 
-            assert!(matches!(
-                plain("wss://example.test/secure"),
-                Err(WsIoError::InvalidConfig { .. })
-            ));
-
+            std::assert_matches!(plain("wss://example.test/secure"), Err(WsIoError::InvalidConfig { .. }));
             plain("ws://example.test/insecure").unwrap();
         }
     }

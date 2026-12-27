@@ -66,9 +66,9 @@ mod tests {
         assert_eq!(WsIoServer::builder().config.request_path, "/ws.io");
         let builder = WsIoServer::builder().request_path("custom//ws/").unwrap();
         assert_eq!(builder.config.request_path, "/custom/ws");
-        assert!(matches!(
+        std::assert_matches!(
             WsIoServer::builder().request_path("/a/../b"),
             Err(crate::core::error::WsIoError::InvalidConfig { .. })
-        ));
+        );
     }
 }

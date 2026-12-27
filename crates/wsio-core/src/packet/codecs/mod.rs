@@ -18,7 +18,6 @@ mod msgpack;
 use self::{
     bounded::BoundedPayloadWriter,
     custom::WsIoPacketCustomCodec,
-    msgpack::encode_msgpack_event,
 };
 use super::{
     WsIoPacket,
@@ -33,7 +32,7 @@ use crate::{
         WsIoError,
         WsIoResult,
     },
-    event::validate_event_name,
+    event,
 };
 
 #[derive(Deserialize, Serialize)]
@@ -229,7 +228,9 @@ impl WsIoPacketCodec {
     ) -> Option<WsIoResult<Bytes>> {
         Some(match self {
             Self::Custom(_) => return None,
-            Self::Msgpack => validate_event_name(event).and_then(|()| encode_msgpack_event(event, data, limit)),
+            Self::Msgpack => {
+                event::validate_event_name(event).and_then(|()| msgpack::encode_msgpack_event(event, data, limit))
+            },
             #[cfg(feature = "packet-codec-cbor")]
             Self::Cbor => self.encode_buffered_event(
                 event,
@@ -299,7 +300,7 @@ impl WsIoPacketCodec {
         // CBOR's array, kind and two length headers fit within the same reserve.
         const MAX_PACKET_HEADERS: usize = 23;
 
-        validate_event_name(event)?;
+        event::validate_event_name(event)?;
         let Some(data) = data else {
             limit.check(packet_size(event, None)?)?;
             return self.encode(&WsIoPacket::new_event(event, None));
@@ -394,7 +395,7 @@ mod tests {
         {
             for (wire, data) in [(absent, None), (empty, Some(Bytes::new()))] {
                 let packet = codec.decode(&Bytes::from_static(wire)).unwrap();
-                assert!(matches!(packet.r#type, WsIoPacketType::Event));
+                std::assert_matches!(packet.r#type, WsIoPacketType::Event);
                 assert_eq!(packet.key.as_deref(), Some("e"));
                 assert_eq!(packet.data, data);
                 assert_eq!(codec.encode(&WsIoPacket::new_event("e", data)).unwrap().as_ref(), wire);
@@ -436,12 +437,12 @@ mod tests {
                         codec.encode_with_limit(&packet, Some(rejected)),
                         codec.encode_builtin_event(&key, data.as_ref(), rejected).unwrap(),
                     ] {
-                        assert!(matches!(
+                        std::assert_matches!(
                             result,
                             Err(WsIoError::MessageTooLarge {
                                 limit: actual, limit_name: "max_outgoing_message_size", size,
                             }) if actual == limit && size == expected.len()
-                        ));
+                        );
                     }
 
                     let exact = PacketEncodeLimit::Outgoing(expected.len());
@@ -574,14 +575,12 @@ mod tests {
             [&[0x83, 1, 0x61, b'e', 0x5b][..], &HUGE, b"x"].concat(),
             vec![0x83, 1, 0x61, b'e', 0x42, b'x'],
         ] {
-            assert!(
-                matches!(
-                    WsIoPacketCodec::Cbor.decode(&wire.clone().into()),
-                    Err(WsIoError::Codec {
-                        operation: WsIoCodecOperation::Decode,
-                        ..
-                    })
-                ),
+            std::assert_matches!(
+                WsIoPacketCodec::Cbor.decode(&wire.clone().into()),
+                Err(WsIoError::Codec {
+                    operation: WsIoCodecOperation::Decode,
+                    ..
+                }),
                 "{wire:?}"
             );
         }
@@ -597,14 +596,12 @@ mod tests {
         } in event_wire_fixtures()
         {
             let assert_decode_error = |wire: Bytes| {
-                assert!(
-                    matches!(
-                        codec.decode(&wire),
-                        Err(WsIoError::Codec {
-                            operation: WsIoCodecOperation::Decode,
-                            ..
-                        })
-                    ),
+                std::assert_matches!(
+                    codec.decode(&wire),
+                    Err(WsIoError::Codec {
+                        operation: WsIoCodecOperation::Decode,
+                        ..
+                    }),
                     "{codec:?}, {wire:?}"
                 );
             };
@@ -620,20 +617,20 @@ mod tests {
             invalid_key[absent.len() - 2] = 0xff;
             assert_decode_error(invalid_key.into());
 
-            assert!(matches!(
+            std::assert_matches!(
                 codec.decode_data::<u64>(&[]),
                 Err(WsIoError::Codec {
                     operation: WsIoCodecOperation::DecodeData,
                     ..
                 })
-            ));
+            );
 
             for key in [None, Some("")] {
                 let invalid = WsIoPacket::new(WsIoPacketType::Event, key, None);
-                assert!(matches!(
+                std::assert_matches!(
                     codec.decode(&codec.encode(&invalid).unwrap()),
                     Err(WsIoError::Protocol(_))
-                ));
+                );
             }
 
             let mut invalid_type = absent.to_vec();
@@ -677,19 +674,19 @@ mod tests {
         let decoded = codec.decode(&codec.encode(&packet).unwrap()).unwrap();
         assert_eq!(decoded.key, packet.key);
         assert_eq!(codec.decode_data::<u8>(&decoded.data.unwrap()).unwrap(), 7);
-        assert!(matches!(
+        std::assert_matches!(
             codec.decode_data::<String>(&[7]),
             Err(WsIoError::Codec {
                 operation: WsIoCodecOperation::DecodeData,
                 ..
             })
-        ));
+        );
 
         let codec = WsIoPacketCodec::Custom(Arc::new(ScalarCustomCodec { fail: true }));
-        assert!(matches!(
+        std::assert_matches!(
             WsIoPacket::from_event_data("", Some(&7_u8), &codec),
             Err(WsIoError::EmptyEventName)
-        ));
+        );
 
         for (result, expected_operation, expected_source) in [
             (

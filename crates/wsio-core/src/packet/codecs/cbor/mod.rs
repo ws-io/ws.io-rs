@@ -46,7 +46,6 @@ use super::{
     WsIoPacket,
     WsIoPacketType,
     WsIoResult,
-    decoded_packet,
 };
 
 pub(super) fn decode(bytes: &Bytes) -> WsIoResult<WsIoPacket> {
@@ -55,7 +54,7 @@ pub(super) fn decode(bytes: &Bytes) -> WsIoResult<WsIoPacket> {
         None => ciborium::from_reader(bytes.as_ref()).map_err(WsIoError::codec(WsIoCodecOperation::Decode))?,
     };
 
-    decoded_packet(kind, key, data)
+    super::decoded_packet(kind, key, data)
 }
 
 // Ciborium can decode tagged and indefinite packets, but its reader cannot lend payload bytes.

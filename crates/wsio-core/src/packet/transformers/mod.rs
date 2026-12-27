@@ -151,7 +151,7 @@ impl WsIoPacketTransformer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::tagged_transformer;
+    use crate::test_support;
 
     #[cfg(any(feature = "packet-transformer-lz4", feature = "packet-transformer-zstd"))]
     #[test]
@@ -161,25 +161,25 @@ mod tests {
         let limit = PacketEncodeLimit::Compression(configured);
         assert_eq!(limit.storage_limit(), max_frame);
         limit.check(max_frame).unwrap();
-        assert!(matches!(
+        std::assert_matches!(
             limit.check(configured),
             Err(WsIoError::MessageTooLarge {
                 limit,
                 limit_name: "the ws.io compression frame length limit",
                 size,
             }) if limit == max_frame && size == configured
-        ));
+        );
 
-        assert!(matches!(
+        std::assert_matches!(
             limit.check(configured + 1),
             Err(WsIoError::MessageTooLarge { limit, limit_name: "max_decompressed_size", size })
                 if limit == configured && size == configured + 1
-        ));
+        );
     }
 
     #[tokio::test]
     async fn custom_transformer_round_trips_and_propagates_errors() {
-        let transformer = tagged_transformer(4);
+        let transformer = test_support::tagged_transformer(4);
         assert_eq!(
             transformer.encode(Bytes::from_static(b"data")).await.unwrap().as_ref(),
             b"\xa5data"
@@ -242,14 +242,14 @@ mod tests {
             let wire = transformer.encode(input.clone()).await.unwrap();
             assert_eq!(wire[0], descriptor);
             assert_eq!(transformer.decode(wire).await.unwrap(), input);
-            assert!(matches!(
+            std::assert_matches!(
                 transformer.encode(Bytes::from_static(&[b'a'; 129])).await,
                 Err(WsIoError::MessageTooLarge {
                     limit: 128,
                     limit_name: "max_decompressed_size",
                     size: 129
                 })
-            ));
+            );
         }
     }
 
@@ -283,11 +283,11 @@ mod tests {
                 transformer.encode(oversized.clone()).await,
                 transformer.decode(wire).await,
             ] {
-                assert!(matches!(
+                std::assert_matches!(
                     result,
                     Err(WsIoError::MessageTooLarge { limit: LIMIT, limit_name: "max_decompressed_size", size })
                         if size == LIMIT + 1
-                ));
+                );
             }
         }
     }

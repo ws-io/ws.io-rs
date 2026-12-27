@@ -24,7 +24,7 @@ fn has_connection_upgrade_token(headers: &HeaderMap) -> bool {
     })
 }
 
-pub(super) fn dispatch_request<ReqBody, ResBody: Default>(
+pub(super) fn dispatch<ReqBody, ResBody: Default>(
     request: &mut Request<ReqBody>,
     runtime: &WsIoServerRuntime,
 ) -> Response<ResBody> {
@@ -144,10 +144,7 @@ mod tests {
         upgrade::OnUpgrade,
     };
     use hyper_util::rt::TokioIo;
-    use tokio::{
-        io::AsyncWriteExt,
-        time::timeout,
-    };
+    use tokio::io::AsyncWriteExt;
 
     use super::*;
     use crate::{
@@ -260,7 +257,7 @@ mod tests {
             let method = request.method().clone();
             let version = request.version();
             let has_upgrade = request.extensions().get::<OnUpgrade>().is_some();
-            let response = dispatch_request::<_, ()>(&mut request, &server.0);
+            let response = dispatch::<_, ()>(&mut request, &server.0);
 
             assert_eq!(response.status(), expected_status, "{name}");
             assert_eq!(request.headers(), &headers, "{name}");
@@ -300,7 +297,7 @@ mod tests {
                 .serve_connection(
                     TokioIo::new(server_io),
                     service_fn(move |mut request: Request<Incoming>| {
-                        let response = dispatch_request::<_, EmptyBody>(&mut request, &runtime);
+                        let response = dispatch::<_, EmptyBody>(&mut request, &runtime);
                         assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
                         assert_eq!(response.headers()[SEC_WEBSOCKET_ACCEPT], "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
                         async { Ok::<_, Infallible>(response) }
@@ -312,7 +309,7 @@ mod tests {
         });
 
         // Write raw HTTP: the normal WebSocket client may normalize repeated headers itself.
-        timeout(
+        tokio::time::timeout(
             TEST_TIMEOUT,
             client_io.write_all(
                 concat!(
@@ -334,7 +331,11 @@ mod tests {
         .unwrap()
         .unwrap();
 
-        let (headers, uri) = timeout(TEST_TIMEOUT, metadata_rx.recv()).await.unwrap().unwrap();
+        let (headers, uri) = tokio::time::timeout(TEST_TIMEOUT, metadata_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+
         let mut expected_headers = new_request().into_parts().0.headers;
         expected_headers.insert("host", HeaderValue::from_static("localhost"));
         expected_headers.insert(CONNECTION, HeaderValue::from_static("keep-alive"));
@@ -345,9 +346,9 @@ mod tests {
         assert_eq!(headers, expected_headers);
         assert_eq!(uri, "/ws.io?trace=one%2Btwo&namespace=%2F%2Ftest%2F%2F&keep=1");
 
-        timeout(TEST_TIMEOUT, server.shutdown()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, server.shutdown()).await.unwrap();
         drop(client_io);
-        timeout(TEST_TIMEOUT, http_task).await.unwrap().unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, http_task).await.unwrap().unwrap();
         assert_eq!(server.connection_count(), 0);
     }
 }

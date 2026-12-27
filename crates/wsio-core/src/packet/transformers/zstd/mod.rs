@@ -45,13 +45,13 @@ mod tests {
                 Bytes::from(wrong_length),
                 valid.slice(..valid.len() - 1),
             ] {
-                assert!(matches!(
+                std::assert_matches!(
                     transformer.decode(malformed).await,
                     Err(WsIoError::Transformer {
                         operation: WsIoTransformerOperation::Decode,
                         ..
                     })
-                ));
+                );
 
                 assert_eq!(
                     transformer.decode(valid.clone()).await.unwrap(),

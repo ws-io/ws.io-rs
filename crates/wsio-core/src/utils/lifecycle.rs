@@ -58,7 +58,6 @@ mod tests {
         FutureExt,
         poll,
     };
-    use tokio::time::timeout;
 
     use super::*;
     use crate::test_support::TEST_TIMEOUT;
@@ -82,7 +81,7 @@ mod tests {
             }
         });
 
-        timeout(TEST_TIMEOUT, entered_rx).await.unwrap().unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, entered_rx).await.unwrap().unwrap();
         let (unused_tx, mut unused_rx) = tokio::sync::oneshot::channel::<()>();
         let mut second = Box::pin(slot.wait_or_spawn(async move || {
             drop(unused_tx);
@@ -99,10 +98,10 @@ mod tests {
         assert!(first.await.unwrap_err().is_cancelled());
         assert!(poll!(&mut second).is_pending());
         release_tx.send(()).unwrap();
-        timeout(TEST_TIMEOUT, second).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, second).await.unwrap();
         assert_eq!(count.load(Ordering::SeqCst), 1);
         let observed = Arc::clone(&count);
-        timeout(
+        tokio::time::timeout(
             TEST_TIMEOUT,
             slot.wait_or_spawn(async move || {
                 observed.fetch_add(1, Ordering::SeqCst);
@@ -127,11 +126,11 @@ mod tests {
         let mut second = Box::pin(slot.wait_or_spawn(std::future::pending));
         assert!(poll!(&mut second).is_pending());
         release_tx.send(()).unwrap();
-        timeout(TEST_TIMEOUT, first).await.unwrap();
-        timeout(TEST_TIMEOUT, second).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, first).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, second).await.unwrap();
 
         let (completed_tx, mut completed_rx) = tokio::sync::oneshot::channel();
-        timeout(
+        tokio::time::timeout(
             TEST_TIMEOUT,
             slot.wait_or_spawn(async move || completed_tx.send(()).unwrap()),
         )

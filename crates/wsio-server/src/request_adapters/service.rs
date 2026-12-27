@@ -30,10 +30,7 @@ use hyper::{
 };
 
 use crate::{
-    request::{
-        dispatch_request,
-        respond,
-    },
+    request,
     runtime::WsIoServerRuntime,
 };
 
@@ -70,7 +67,7 @@ impl<ReqBody> HyperService<Request<ReqBody>> for NotFoundService {
 
     #[inline]
     fn call(&self, _: Request<ReqBody>) -> Self::Future {
-        ready(Ok(respond(StatusCode::NOT_FOUND)))
+        ready(Ok(request::respond(StatusCode::NOT_FOUND)))
     }
 }
 
@@ -117,7 +114,7 @@ impl<ReqBody, ResBody: Default, E> Future for WsIoUpgradeFuture<ReqBody, ResBody
     #[expect(clippy::expect_used, reason = "futures must not be polled after completion")]
     fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Self::Output> {
         let (mut request, runtime) = self.request.take().expect("WsIoUpgradeFuture polled after completion");
-        Poll::Ready(Ok(dispatch_request(&mut request, &runtime)))
+        Poll::Ready(Ok(request::dispatch(&mut request, &runtime)))
     }
 }
 
@@ -156,7 +153,6 @@ mod tests {
     };
     use hyper::server::conn::http1;
     use hyper_util::rt::TokioIo;
-    use tokio::time::timeout;
     use tokio_tungstenite::{
         WebSocketStream,
         client_async,
@@ -195,7 +191,12 @@ mod tests {
     }
 
     async fn next_packet(client: &mut WebSocketStream<tokio::io::DuplexStream>) -> WsIoPacket {
-        let message = timeout(TEST_TIMEOUT, client.next()).await.unwrap().unwrap().unwrap();
+        let message = tokio::time::timeout(TEST_TIMEOUT, client.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+
         let Message::Binary(bytes) = message else {
             panic!("expected a binary packet")
         };
@@ -222,7 +223,7 @@ mod tests {
             assert!(!debug.contains(private));
         }
 
-        let response = timeout(TEST_TIMEOUT, pending).await.unwrap().unwrap();
+        let response = tokio::time::timeout(TEST_TIMEOUT, pending).await.unwrap().unwrap();
         assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
         assert_eq!(
             requests_rx.try_recv().unwrap_err(),
@@ -239,7 +240,11 @@ mod tests {
                 .unwrap();
 
             request.extensions_mut().insert(42_u64);
-            let response = timeout(TEST_TIMEOUT, service.call(request)).await.unwrap().unwrap();
+            let response = tokio::time::timeout(TEST_TIMEOUT, service.call(request))
+                .await
+                .unwrap()
+                .unwrap();
+
             assert_eq!(response.status(), StatusCode::CREATED);
             assert_eq!(response.headers()["x-inner"], "response");
             assert_eq!(response.body(), "inner response");
@@ -280,20 +285,20 @@ mod tests {
                     .unwrap();
             });
 
-            let result = timeout(
+            let result = tokio::time::timeout(
                 TEST_TIMEOUT,
                 client_async("ws://localhost/ws.io?namespace=/test", client_io),
             )
             .await
             .unwrap();
 
-            assert!(matches!(
+            std::assert_matches!(
                 result,
                 Err(tokio_tungstenite::tungstenite::Error::Http(response))
                     if response.status() == StatusCode::SERVICE_UNAVAILABLE
-            ));
+            );
 
-            timeout(TEST_TIMEOUT, http_task).await.unwrap().unwrap();
+            tokio::time::timeout(TEST_TIMEOUT, http_task).await.unwrap().unwrap();
         }
     }
 
@@ -309,7 +314,11 @@ mod tests {
         let namespace = server.new_namespace_builder("/test").register().unwrap();
         let service = server.service();
         let request = Request::builder().uri("/other").body(EmptyBody).unwrap();
-        let response = timeout(TEST_TIMEOUT, service.call(request)).await.unwrap().unwrap();
+        let response = tokio::time::timeout(TEST_TIMEOUT, service.call(request))
+            .await
+            .unwrap()
+            .unwrap();
+
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         assert!(response.body().is_end_stream());
         assert_eq!(response.body().size_hint().exact(), Some(0));
@@ -323,7 +332,7 @@ mod tests {
                 .unwrap();
         });
 
-        let (mut client, response) = timeout(
+        let (mut client, response) = tokio::time::timeout(
             TEST_TIMEOUT,
             client_async("ws://localhost/socket?namespace=/test", client_io),
         )
@@ -332,28 +341,28 @@ mod tests {
         .unwrap();
 
         assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
-        assert!(matches!(next_packet(&mut client).await.r#type, WsIoPacketType::Init));
+        std::assert_matches!(next_packet(&mut client).await.r#type, WsIoPacketType::Init);
 
         let init = WsIoPacketCodec::Msgpack.encode(&WsIoPacket::new_init(None)).unwrap();
-        timeout(TEST_TIMEOUT, client.send(Message::Binary(init)))
+        tokio::time::timeout(TEST_TIMEOUT, client.send(Message::Binary(init)))
             .await
             .unwrap()
             .unwrap();
 
-        assert!(matches!(next_packet(&mut client).await.r#type, WsIoPacketType::Ready));
+        std::assert_matches!(next_packet(&mut client).await.r#type, WsIoPacketType::Ready);
 
-        timeout(TEST_TIMEOUT, namespace.emit::<()>("hello", None))
+        tokio::time::timeout(TEST_TIMEOUT, namespace.emit::<()>("hello", None))
             .await
             .unwrap()
             .unwrap();
 
         let event = next_packet(&mut client).await;
-        assert!(matches!(event.r#type, WsIoPacketType::Event));
+        std::assert_matches!(event.r#type, WsIoPacketType::Event);
         assert_eq!(event.key.as_deref(), Some("hello"));
 
-        timeout(TEST_TIMEOUT, server.shutdown()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, server.shutdown()).await.unwrap();
         drop(client);
-        timeout(TEST_TIMEOUT, http_task).await.unwrap().unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, http_task).await.unwrap().unwrap();
         assert_eq!(server.connection_count(), 0);
     }
 }

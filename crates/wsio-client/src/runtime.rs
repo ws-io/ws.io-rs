@@ -19,10 +19,6 @@ use serde::Serialize;
 use tokio::{
     select,
     sync::Notify,
-    time::{
-        sleep,
-        timeout,
-    },
 };
 use tokio_tungstenite::tungstenite::{
     Message,
@@ -197,7 +193,7 @@ impl WsIoClientRuntime {
             select! {
                 biased;
                 () = run.cancel_token.cancelled() => break,
-                () = sleep(delay) => {},
+                () = tokio::time::sleep(delay) => {},
             }
         }
     }
@@ -295,7 +291,7 @@ impl WsIoClientRuntime {
 
         let connection_attempt = async {
             let result = match self.config.connect_timeout {
-                Some(duration) => timeout(duration, websocket_handshake).await.map_err(|_| {
+                Some(duration) => tokio::time::timeout(duration, websocket_handshake).await.map_err(|_| {
                     #[cfg(feature = "tracing")]
                     tracing::warn!(
                         timeout_ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX),
@@ -589,8 +585,12 @@ mod tests {
     }
 
     async fn accept(listener: &TcpListener) -> WebSocketStream<TcpStream> {
-        let (stream, _) = timeout(TEST_TIMEOUT, listener.accept()).await.unwrap().unwrap();
-        timeout(TEST_TIMEOUT, tokio_tungstenite::accept_async(stream))
+        let (stream, _) = tokio::time::timeout(TEST_TIMEOUT, listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+
+        tokio::time::timeout(TEST_TIMEOUT, tokio_tungstenite::accept_async(stream))
             .await
             .unwrap()
             .unwrap()
@@ -598,11 +598,19 @@ mod tests {
 
     async fn send_packet(server: &mut WebSocketStream<TcpStream>, client: &WsIoClient, packet: &WsIoPacket) {
         let message = client.0.encode_packet_to_message(packet).await.unwrap();
-        timeout(TEST_TIMEOUT, server.send(message)).await.unwrap().unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, server.send(message))
+            .await
+            .unwrap()
+            .unwrap();
     }
 
     async fn recv_packet(server: &mut WebSocketStream<TcpStream>, client: &WsIoClient) -> WsIoPacket {
-        let message = timeout(TEST_TIMEOUT, server.next()).await.unwrap().unwrap().unwrap();
+        let message = tokio::time::timeout(TEST_TIMEOUT, server.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+
         let Message::Binary(bytes) = message else {
             panic!("expected a binary packet, got {message:?}")
         };
@@ -631,9 +639,9 @@ mod tests {
             .build()
             .unwrap();
 
-        timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
         drop(accept(&listener).await);
-        timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
     }
 
     #[tokio::test]
@@ -650,10 +658,14 @@ mod tests {
             })
         });
 
-        timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
-        let dropped = timeout(TEST_TIMEOUT, started_rx.recv()).await.unwrap().unwrap();
-        timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
-        assert!(timeout(TEST_TIMEOUT, dropped).await.unwrap().is_err());
+        tokio::time::timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
+        let dropped = tokio::time::timeout(TEST_TIMEOUT, started_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+
+        tokio::time::timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
+        assert!(tokio::time::timeout(TEST_TIMEOUT, dropped).await.unwrap().is_err());
     }
 
     #[tokio::test]
@@ -666,16 +678,20 @@ mod tests {
             .build()
             .unwrap();
 
-        timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
-        let (mut socket, _) = timeout(TEST_TIMEOUT, listener.accept()).await.unwrap().unwrap();
-        let mut request_start = [0];
-        timeout(TEST_TIMEOUT, socket.read_exact(&mut request_start))
+        tokio::time::timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
+        let (mut socket, _) = tokio::time::timeout(TEST_TIMEOUT, listener.accept())
             .await
             .unwrap()
             .unwrap();
 
-        timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
-        timeout(TEST_TIMEOUT, socket.read_to_end(&mut Vec::new()))
+        let mut request_start = [0];
+        tokio::time::timeout(TEST_TIMEOUT, socket.read_exact(&mut request_start))
+            .await
+            .unwrap()
+            .unwrap();
+
+        tokio::time::timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, socket.read_to_end(&mut Vec::new()))
             .await
             .unwrap()
             .unwrap();
@@ -691,13 +707,9 @@ mod tests {
             .build()
             .unwrap();
 
-        timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
-        assert!(matches!(
-            client.emit::<()>("", None).await,
-            Err(WsIoError::EmptyEventName)
-        ));
-
-        timeout(TEST_TIMEOUT, client.emit("queued", Some(&7_u8)))
+        tokio::time::timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
+        std::assert_matches!(client.emit::<()>("", None).await, Err(WsIoError::EmptyEventName));
+        tokio::time::timeout(TEST_TIMEOUT, client.emit("queued", Some(&7_u8)))
             .await
             .unwrap()
             .unwrap();
@@ -706,14 +718,10 @@ mod tests {
         drop(accept(&listener).await);
         let mut server = accept(&listener).await;
         send_packet(&mut server, &client, &WsIoPacket::new_init(None)).await;
-        assert!(matches!(
-            recv_packet(&mut server, &client).await.r#type,
-            WsIoPacketType::Init
-        ));
-
+        std::assert_matches!(recv_packet(&mut server, &client).await.r#type, WsIoPacketType::Init);
         send_packet(&mut server, &client, &WsIoPacket::new_ready()).await;
         let packet = recv_packet(&mut server, &client).await;
-        assert!(matches!(packet.r#type, WsIoPacketType::Event));
+        std::assert_matches!(packet.r#type, WsIoPacketType::Event);
         assert_eq!(packet.key.as_deref(), Some("queued"));
         assert_eq!(
             client
@@ -727,11 +735,8 @@ mod tests {
 
         drop(server);
         drop(listener);
-        timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
-        assert!(matches!(
-            client.emit::<()>("", None).await,
-            Err(WsIoError::EmptyEventName)
-        ));
+        tokio::time::timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
+        std::assert_matches!(client.emit::<()>("", None).await, Err(WsIoError::EmptyEventName));
     }
 
     /// A peer that never reads closes its receive window, which stalls the connection like a dead
@@ -749,31 +754,27 @@ mod tests {
             .build()
             .unwrap();
 
-        timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
         let mut stalled = accept(&listener).await;
         send_packet(&mut stalled, &client, &WsIoPacket::new_init(None)).await;
-        assert!(matches!(
-            recv_packet(&mut stalled, &client).await.r#type,
-            WsIoPacketType::Init
-        ));
-
+        std::assert_matches!(recv_packet(&mut stalled, &client).await.r#type, WsIoPacketType::Init);
         send_packet(&mut stalled, &client, &WsIoPacket::new_ready()).await;
         let payload = "x".repeat(1024 * 1024);
         for _ in 0..32 {
-            timeout(TEST_TIMEOUT, client.emit("flood", Some(&payload)))
+            tokio::time::timeout(TEST_TIMEOUT, client.emit("flood", Some(&payload)))
                 .await
                 .unwrap()
                 .unwrap();
         }
 
         // Held open, so only the timeout can end it. The kernel checks it at backed-off probes.
-        timeout(Duration::from_secs(10), listener.accept())
+        tokio::time::timeout(Duration::from_secs(10), listener.accept())
             .await
             .unwrap()
             .unwrap();
 
         drop(stalled);
-        timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
     }
 
     #[tokio::test]
@@ -785,21 +786,21 @@ mod tests {
             .build()
             .unwrap();
 
-        timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
         let mut server = accept(&listener).await;
         send_packet(&mut server, &client, &WsIoPacket::new_init(None)).await;
         recv_packet(&mut server, &client).await;
         send_packet(&mut server, &client, &WsIoPacket::new_ready()).await;
 
         client.cancel_token().cancel();
-        timeout(TEST_TIMEOUT, client.emit::<()>("after", None))
+        tokio::time::timeout(TEST_TIMEOUT, client.emit::<()>("after", None))
             .await
             .unwrap()
             .unwrap();
 
         assert_eq!(recv_packet(&mut server, &client).await.key.as_deref(), Some("after"));
         drop(server);
-        timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
     }
 
     #[tokio::test]
@@ -822,12 +823,12 @@ mod tests {
             .build()
             .unwrap();
 
-        timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
         let stopping = client.cancel_token();
         let mut server = accept(&listener).await;
         send_packet(&mut server, &client, &WsIoPacket::new_disconnect()).await;
         let drain = tokio::task::spawn(async move { while let Some(Ok(_)) = server.next().await {} });
-        timeout(TEST_TIMEOUT, stopping.cancelled()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, stopping.cancelled()).await.unwrap();
 
         // Queue the restart while the packet-triggered shutdown still owns the lifecycle lock.
         let mut restart = Box::pin(client.0.connect_inner());
@@ -835,7 +836,7 @@ mod tests {
         let mut stop = Box::pin(client.disconnect());
         assert!(poll!(&mut stop).is_pending());
         release_close.cancel();
-        timeout(TEST_TIMEOUT, async { tokio::join!(restart, stop) })
+        tokio::time::timeout(TEST_TIMEOUT, async { tokio::join!(restart, stop) })
             .await
             .unwrap();
 
@@ -851,31 +852,31 @@ mod tests {
 
         drop(restarted);
         drop(listener);
-        timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
-        timeout(TEST_TIMEOUT, drain).await.unwrap().unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, drain).await.unwrap().unwrap();
     }
 
     #[tokio::test]
     async fn dropping_the_disconnect_waiter_still_stops_the_run() {
         let client = new_client(|builder| builder);
-        timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
         let stopping = client.cancel_token();
 
         let mut disconnect = Box::pin(client.disconnect());
         assert!(poll!(&mut disconnect).is_pending());
         drop(disconnect);
 
-        timeout(TEST_TIMEOUT, stopping.cancelled()).await.unwrap();
-        assert!(matches!(
+        tokio::time::timeout(TEST_TIMEOUT, stopping.cancelled()).await.unwrap();
+        std::assert_matches!(
             client.emit::<()>("stopped", None).await,
             Err(WsIoError::InvalidState { action: "emit", state }) if state == "not running"
-        ));
+        );
 
-        timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
         let restarted = client.cancel_token();
         assert!(!restarted.is_cancelled());
         client.emit::<()>("restarted", None).await.unwrap();
-        timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
         assert!(restarted.is_cancelled());
     }
 
@@ -890,10 +891,15 @@ mod tests {
             .build()
             .unwrap();
 
-        timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
         let mut server = accept(&listener).await;
         for _ in 0..2 {
-            let heartbeat = timeout(TEST_TIMEOUT, server.next()).await.unwrap().unwrap().unwrap();
+            let heartbeat = tokio::time::timeout(TEST_TIMEOUT, server.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+
             assert_eq!(heartbeat, Message::Binary(Bytes::from_static(&[0x01])));
         }
 
@@ -910,15 +916,17 @@ mod tests {
             received_close
         });
 
-        timeout(TEST_TIMEOUT, client.cancel_token().cancelled()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, client.cancel_token().cancelled())
+            .await
+            .unwrap();
 
-        timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
-        assert!(matches!(
+        tokio::time::timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
+        std::assert_matches!(
             client.emit::<()>("after", None).await,
             Err(WsIoError::InvalidState { action: "emit", state }) if state == "not running"
-        ));
+        );
 
-        assert!(timeout(TEST_TIMEOUT, drain).await.unwrap().unwrap());
+        assert!(tokio::time::timeout(TEST_TIMEOUT, drain).await.unwrap().unwrap());
     }
 
     #[tokio::test]
@@ -932,7 +940,7 @@ mod tests {
             .build()
             .unwrap();
 
-        timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
         let mut server = accept(&listener).await;
         send_packet(&mut server, &client, &WsIoPacket::new_init(None)).await;
         recv_packet(&mut server, &client).await;
@@ -944,20 +952,25 @@ mod tests {
         );
 
         let original = client.session().unwrap();
-        timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
         assert!(Arc::ptr_eq(&original, &client.session().unwrap()));
 
-        timeout(TEST_TIMEOUT, server.send(Message::Close(None)))
+        tokio::time::timeout(TEST_TIMEOUT, server.send(Message::Close(None)))
             .await
             .unwrap()
             .unwrap();
 
         // Keep TCP open so EOF cannot be what clears readiness.
-        let reply = timeout(TEST_TIMEOUT, server.next()).await.unwrap().unwrap().unwrap();
-        assert!(matches!(reply, Message::Close(_)), "{reply:?}");
+        let reply = tokio::time::timeout(TEST_TIMEOUT, server.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+
+        std::assert_matches!(reply, Message::Close(_), "{reply:?}");
         assert!(!client.is_session_ready());
         assert!(client.session().is_none());
-        timeout(TEST_TIMEOUT, client.emit::<()>("after_close", None))
+        tokio::time::timeout(TEST_TIMEOUT, client.emit::<()>("after_close", None))
             .await
             .unwrap()
             .unwrap();
@@ -973,10 +986,10 @@ mod tests {
             Some("after_close")
         );
 
-        assert!(matches!(
+        std::assert_matches!(
             original.emit::<()>("stale", None).await,
             Err(WsIoError::InvalidState { action: "emit", .. })
-        ));
+        );
 
         let current = client.session().unwrap();
         current.emit::<()>("current", None).await.unwrap();
@@ -987,7 +1000,7 @@ mod tests {
 
         drop(replacement);
         drop(listener);
-        timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
     }
 
     #[tokio::test]
@@ -999,40 +1012,44 @@ mod tests {
             })))
         });
 
-        timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
         let mut pending_emit = Box::pin(client.emit::<()>("pending", None));
         assert!(poll!(&mut pending_emit).is_pending());
-        let mut event_alive_rx = timeout(TEST_TIMEOUT, started_rx.recv()).await.unwrap().unwrap();
+        let mut event_alive_rx = tokio::time::timeout(TEST_TIMEOUT, started_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+
         assert_eq!(
             event_alive_rx.try_recv(),
             Err(tokio::sync::mpsc::error::TryRecvError::Empty)
         );
 
-        timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
-        timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
-        assert!(matches!(
-            timeout(TEST_TIMEOUT, pending_emit)
+        tokio::time::timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
+        std::assert_matches!(
+            tokio::time::timeout(TEST_TIMEOUT, pending_emit)
                 .await
                 .expect("old emit must not wait for its transformer after disconnect"),
             Err(WsIoError::InvalidState { action: "emit", state }) if state == "disconnected"
-        ));
+        );
 
         assert_eq!(
             event_alive_rx.try_recv(),
             Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
         );
 
-        timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
     }
 
     #[tokio::test]
     async fn disconnect_discards_queued_events_and_rejects_old_pending_sends() {
         let client = new_client(|builder| builder);
-        timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
 
         // The forwarder holds the first event while no session exists; the second fills the queue.
         for event in ["held", "queued"] {
-            timeout(TEST_TIMEOUT, client.emit::<()>(event, None))
+            tokio::time::timeout(TEST_TIMEOUT, client.emit::<()>(event, None))
                 .await
                 .unwrap()
                 .unwrap();
@@ -1040,24 +1057,24 @@ mod tests {
 
         let mut pending_emit = Box::pin(client.emit::<()>("pending", None));
         assert!(poll!(&mut pending_emit).is_pending());
-        timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
-        timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
 
         // Resume the old producer only after the next lifecycle has started.
-        assert!(matches!(
-            timeout(TEST_TIMEOUT, pending_emit).await.unwrap(),
+        std::assert_matches!(
+            tokio::time::timeout(TEST_TIMEOUT, pending_emit).await.unwrap(),
             Err(WsIoError::InvalidState { action: "emit", state }) if state == "disconnected"
-        ));
+        );
 
         // The new forwarder and queue must have room for two fresh events, not old buffered work.
         for event in ["new-held", "new-queued"] {
-            timeout(TEST_TIMEOUT, client.emit::<()>(event, None))
+            tokio::time::timeout(TEST_TIMEOUT, client.emit::<()>(event, None))
                 .await
                 .unwrap()
                 .unwrap();
         }
 
-        timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
     }
 
     #[tokio::test]
@@ -1074,10 +1091,14 @@ mod tests {
             })
         });
 
-        timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
-        let first_attempt = timeout(TEST_TIMEOUT, attempt_rx.recv()).await.unwrap().unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
+        let first_attempt = tokio::time::timeout(TEST_TIMEOUT, attempt_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+
         for event in ["held", "queued"] {
-            timeout(TEST_TIMEOUT, client.emit::<()>(event, None))
+            tokio::time::timeout(TEST_TIMEOUT, client.emit::<()>(event, None))
                 .await
                 .unwrap()
                 .unwrap();
@@ -1086,11 +1107,14 @@ mod tests {
         let mut pending_emit = Box::pin(client.emit::<()>("pending", None));
         assert!(poll!(&mut pending_emit).is_pending());
         first_attempt.send(()).unwrap();
-        let _second_attempt = timeout(TEST_TIMEOUT, attempt_rx.recv()).await.unwrap().unwrap();
+        let _second_attempt = tokio::time::timeout(TEST_TIMEOUT, attempt_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
 
         // A real retry occurred, but the buffered events still occupy this lifecycle's queue.
         assert!(poll!(&mut pending_emit).is_pending());
         drop(pending_emit);
-        timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
     }
 }

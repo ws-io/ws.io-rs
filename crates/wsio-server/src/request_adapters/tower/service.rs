@@ -73,7 +73,6 @@ mod tests {
         StatusCode,
         Version,
     };
-    use tokio::time::timeout;
     use tower_layer::Layer;
 
     use super::*;
@@ -135,12 +134,12 @@ mod tests {
         });
 
         ready_tx.send(Ok(())).unwrap();
-        timeout(TEST_TIMEOUT, poll_fn(|ctx| service.poll_ready(ctx)))
+        tokio::time::timeout(TEST_TIMEOUT, poll_fn(|ctx| service.poll_ready(ctx)))
             .await
             .unwrap()
             .unwrap();
 
-        let response = timeout(
+        let response = tokio::time::timeout(
             TEST_TIMEOUT,
             service.call(
                 Request::builder()
@@ -162,7 +161,7 @@ mod tests {
 
         for uri in ["/socket-extra", "/socket/", "/ws.io", "/other?namespace=/test"] {
             ready_tx.send(Ok(())).unwrap();
-            timeout(TEST_TIMEOUT, poll_fn(|ctx| service.poll_ready(ctx)))
+            tokio::time::timeout(TEST_TIMEOUT, poll_fn(|ctx| service.poll_ready(ctx)))
                 .await
                 .unwrap()
                 .unwrap();
@@ -176,7 +175,11 @@ mod tests {
                 .unwrap();
 
             request.extensions_mut().insert(42_u64);
-            let response = timeout(TEST_TIMEOUT, service.call(request)).await.unwrap().unwrap();
+            let response = tokio::time::timeout(TEST_TIMEOUT, service.call(request))
+                .await
+                .unwrap()
+                .unwrap();
+
             assert_eq!(response.status(), StatusCode::CREATED);
             assert_eq!(response.headers()["x-inner"], "response");
             assert_eq!(response.body(), "inner response");

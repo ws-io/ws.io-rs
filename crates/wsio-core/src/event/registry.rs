@@ -36,7 +36,7 @@ use crate::{
         WsIoPacketCodec,
     },
     transport::PendingEvent,
-    utils::call_catching_unwind,
+    utils,
 };
 
 type EventData = Arc<dyn Any + Send + Sync>;
@@ -407,7 +407,7 @@ async fn run_handler<C>(
     select! {
         biased;
         () = cancel_token.cancelled() => None,
-        result = call_catching_unwind(|| handler(ctx, data)) => Some(result),
+        result = utils::call_catching_unwind(|| handler(ctx, data)) => Some(result),
     }
 }
 
@@ -426,7 +426,6 @@ mod tests {
     };
 
     use anyhow::bail;
-    use tokio::time::timeout;
 
     use super::*;
     use crate::{
@@ -435,8 +434,8 @@ mod tests {
             WsIoError,
         },
         test_support::{
+            self,
             TEST_TIMEOUT,
-            park_until_dropped,
         },
     };
 
@@ -490,13 +489,13 @@ mod tests {
                     .await
                     .unwrap_err();
 
-                assert!(matches!(
+                std::assert_matches!(
                     error,
                     WsIoError::Codec {
                         operation: WsIoCodecOperation::DecodeData,
                         ..
                     }
-                ));
+                );
 
                 assert_eq!(
                     error.source().unwrap().to_string(),
@@ -535,13 +534,13 @@ mod tests {
         assert_eq!(*values.lock(), vec![Bytes::from_static(b"xy"); 4]);
 
         let truncated = Bytes::from_static(b"\xc4\x02x");
-        assert!(matches!(
+        std::assert_matches!(
             dispatch(&registry, values, Some(truncated), &cancel).await,
             Err(WsIoError::Codec {
                 operation: WsIoCodecOperation::DecodeData,
                 ..
             })
-        ));
+        );
     }
 
     #[tokio::test]
@@ -672,13 +671,13 @@ mod tests {
         assert_eq!(count.load(Ordering::SeqCst), 10);
         dispatch(&registry, Arc::clone(&count), None, &cancel).await.unwrap();
 
-        assert!(matches!(
+        std::assert_matches!(
             dispatch(&registry, Arc::clone(&count), Some(Bytes::new()), &cancel).await,
             Err(WsIoError::Codec {
                 operation: WsIoCodecOperation::DecodeData,
                 ..
             })
-        ));
+        );
 
         assert_eq!(count.load(Ordering::SeqCst), 10);
         registry.off("e");
@@ -767,7 +766,10 @@ mod tests {
         });
 
         for _ in 0..2 {
-            timeout(TEST_TIMEOUT, started_rx.recv()).await.unwrap().unwrap();
+            tokio::time::timeout(TEST_TIMEOUT, started_rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
         }
 
         registry.off("e");
@@ -777,7 +779,12 @@ mod tests {
         });
 
         release.cancel();
-        timeout(TEST_TIMEOUT, task).await.unwrap().unwrap().unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+
         assert_eq!(count.load(Ordering::SeqCst), 2);
         dispatch(&registry, Arc::clone(&count), None, &CancellationToken::new())
             .await
@@ -798,7 +805,7 @@ mod tests {
                     let started_tx = started_tx.clone();
                     let alive_tx = alive_tx.clone();
                     registry.on("e", move |_, _: Arc<()>| {
-                        park_until_dropped(started_tx.clone(), alive_tx.clone())
+                        test_support::park_until_dropped(started_tx.clone(), alive_tx.clone())
                     });
                 }
 
@@ -809,7 +816,10 @@ mod tests {
                 });
 
                 for _ in 0..handlers {
-                    timeout(TEST_TIMEOUT, started_rx.recv()).await.unwrap().unwrap();
+                    tokio::time::timeout(TEST_TIMEOUT, started_rx.recv())
+                        .await
+                        .unwrap()
+                        .unwrap();
                 }
 
                 registry.off("e");
@@ -819,10 +829,19 @@ mod tests {
                     assert!(task.await.unwrap_err().is_cancelled());
                 } else {
                     cancel.cancel();
-                    timeout(TEST_TIMEOUT, task).await.unwrap().unwrap().unwrap();
+                    tokio::time::timeout(TEST_TIMEOUT, task)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .unwrap();
                 }
 
-                assert!(timeout(TEST_TIMEOUT, alive_rx.recv()).await.unwrap().is_none());
+                assert!(
+                    tokio::time::timeout(TEST_TIMEOUT, alive_rx.recv())
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
             }
         }
     }

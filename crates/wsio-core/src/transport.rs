@@ -16,7 +16,6 @@ use tokio::{
         OwnedSemaphorePermit,
         Semaphore,
     },
-    time::timeout,
 };
 use tokio_util::sync::CancellationToken;
 use tungstenite::{
@@ -223,7 +222,7 @@ pub async fn shutdown_websocket_stream_tasks(
     shutdown_timeout: Duration,
 ) {
     let mut writer_joined = false;
-    if timeout(shutdown_timeout, async {
+    if tokio::time::timeout(shutdown_timeout, async {
         let _ = (&mut write_task).await;
         writer_joined = true;
         let _ = (&mut read_task).await;
@@ -390,7 +389,7 @@ mod tests {
                 drop(message_tx);
             }
 
-            timeout(
+            tokio::time::timeout(
                 TEST_TIMEOUT,
                 write_websocket_messages(message_rx, &mut sink, close.clone()),
             )
@@ -421,19 +420,22 @@ mod tests {
     #[cfg(feature = "packet-transformer-zstd")]
     use crate::packet::transformers::zstd::WsIoPacketZstdTransformerConfig;
     use crate::test_support::{
+        self,
         TEST_TIMEOUT,
-        park_until_dropped,
-        tagged_transformer,
     };
 
     async fn spawn_parked_task() -> (tokio::task::JoinHandle<()>, tokio::sync::mpsc::UnboundedReceiver<()>) {
         let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel();
         let (alive_tx, alive_rx) = tokio::sync::mpsc::unbounded_channel();
         let task = tokio::task::spawn(async move {
-            let _ = park_until_dropped(started_tx, alive_tx).await;
+            let _ = test_support::park_until_dropped(started_tx, alive_tx).await;
         });
 
-        timeout(TEST_TIMEOUT, started_rx.recv()).await.unwrap().unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, started_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+
         (task, alive_rx)
     }
 
@@ -495,12 +497,12 @@ mod tests {
             (above_permit_limit, usize::MAX, u32::MAX as usize),
         ] {
             let budget = PendingEventBudget::new(max_bytes);
-            let full = timeout(TEST_TIMEOUT, budget.acquire(size)).await.unwrap();
+            let full = tokio::time::timeout(TEST_TIMEOUT, budget.acquire(size)).await.unwrap();
             assert_eq!(full.num_permits(), permits);
             let mut next = Box::pin(budget.acquire(1));
             assert!(futures_util::poll!(&mut next).is_pending());
             drop(full);
-            let _next = timeout(TEST_TIMEOUT, next).await.unwrap();
+            let _next = tokio::time::timeout(TEST_TIMEOUT, next).await.unwrap();
         }
     }
 
@@ -534,10 +536,13 @@ mod tests {
             let result = validate_transport_config(&config, channel_capacity, max_outgoing_message_size, pending);
             match error {
                 None => result.unwrap(),
-                Some(error) => assert!(
-                    matches!(result, Err(WsIoError::InvalidConfig { message, .. }) if message.contains(error)),
-                    "{error}"
-                ),
+                Some(error) => {
+                    std::assert_matches!(
+                        result,
+                        Err(WsIoError::InvalidConfig { message, .. }) if message.contains(error),
+                        "{error}"
+                    );
+                },
             }
         }
     }
@@ -546,14 +551,17 @@ mod tests {
     async fn outgoing_limit_uses_the_exact_wire_size() {
         let packet = WsIoPacket::new_event("e", Some(WsIoPacketCodec::Msgpack.encode_data(&vec![7_u8; 8]).unwrap()));
         let encoded = WsIoPacketCodec::Msgpack.encode(&packet).unwrap();
-        for transformer in [WsIoPacketTransformer::default(), tagged_transformer(usize::MAX)] {
+        for transformer in [
+            WsIoPacketTransformer::default(),
+            test_support::tagged_transformer(usize::MAX),
+        ] {
             let wire = transformer.encode(encoded.clone()).await.unwrap();
             for limit in [wire.len() - 1, wire.len(), wire.len() + 1] {
                 let result = encode_packet_to_message(&WsIoPacketCodec::Msgpack, &transformer, limit, &packet).await;
                 if limit < wire.len() {
-                    assert!(matches!(result, Err(WsIoError::MessageTooLarge {
+                    std::assert_matches!(result, Err(WsIoError::MessageTooLarge {
                         limit: reported_limit, limit_name: "max_outgoing_message_size", size,
-                    }) if reported_limit == limit && size == wire.len()));
+                    }) if reported_limit == limit && size == wire.len());
                 } else {
                     assert_eq!(result.unwrap(), Message::Binary(wire.clone()));
                 }
@@ -594,12 +602,12 @@ mod tests {
 
             for limit in [32, encoded.len() - 1] {
                 let rejected = prepare_init_packet(&codec, &transformer, limit, Some(&data)).unwrap();
-                assert!(matches!(
+                std::assert_matches!(
                     rejected.into_packet(),
                     Err(WsIoError::MessageTooLarge {
                         limit: reported_limit, limit_name: "max_outgoing_message_size", size,
                     }) if reported_limit == limit && size == encoded.len()
-                ));
+                );
             }
         }
     }
@@ -615,11 +623,11 @@ mod tests {
         let overhead = codec.encode(&packet).unwrap().len() - data.len();
 
         packet.data = Some(data.slice(..=LIMIT - overhead));
-        assert!(matches!(
+        std::assert_matches!(
             encode_packet_to_message(&codec, &transformer, DEFAULT_MAX_OUTGOING_MESSAGE_SIZE, &packet).await,
             Err(WsIoError::MessageTooLarge { limit: LIMIT, limit_name: "max_outgoing_message_size", size })
                 if size == LIMIT + 1
-        ));
+        );
 
         packet.data = Some(data.slice(..LIMIT - overhead));
         let message = encode_packet_to_message(&codec, &transformer, DEFAULT_MAX_OUTGOING_MESSAGE_SIZE, &packet)
@@ -695,11 +703,11 @@ mod tests {
 
                 assert_eq!(allowed.decode(wire.clone()).await.unwrap(), encoded);
                 let wire_limit = wire.len() - 1;
-                assert!(matches!(
+                std::assert_matches!(
                     encode_event_to_message(&codec, &allowed, wire_limit, "e", Some(&data)).await,
                     Err(WsIoError::MessageTooLarge { limit, limit_name: "max_outgoing_message_size", size })
                         if limit == wire_limit && size == wire.len()
-                ));
+                );
 
                 let raw_limit = encoded.len() - 1;
                 let strict = transformer(raw_limit);
@@ -707,11 +715,11 @@ mod tests {
                     encode_event_to_message(&codec, &strict, wire_limit, "e", Some(&data)).await,
                     encode_packet_to_message(&codec, &strict, wire_limit, &packet).await,
                 ] {
-                    assert!(matches!(
+                    std::assert_matches!(
                         rejected,
                         Err(WsIoError::MessageTooLarge { limit, limit_name: "max_decompressed_size", size })
                             if limit == raw_limit && size == encoded.len()
-                    ));
+                    );
                 }
 
                 let init = WsIoPacket::new_init(Some(codec.encode_data(&data).unwrap()));
@@ -731,11 +739,11 @@ mod tests {
 
                 let strict = transformer(raw.len() - 1);
                 let rejected = prepare_init_packet(&codec, &strict, 64, Some(&data)).unwrap();
-                assert!(matches!(
+                std::assert_matches!(
                     rejected.into_packet(),
                     Err(WsIoError::MessageTooLarge { limit, limit_name: "max_decompressed_size", size })
                         if limit == raw.len() - 1 && size == raw.len()
-                ));
+                );
             }
         }
     }
@@ -743,10 +751,10 @@ mod tests {
     #[tokio::test]
     async fn typed_events_leave_custom_transformer_validation_in_order() {
         let codec = WsIoPacketCodec::Msgpack;
-        let strict = tagged_transformer(4);
-        assert!(matches!(
+        let strict = test_support::tagged_transformer(4);
+        std::assert_matches!(
             encode_event_to_message(&codec, &strict, 1, "e", Some(&42)).await,
             Err(WsIoError::Transformer { source, .. }) if source.to_string() == "custom input too large"
-        ));
+        );
     }
 }

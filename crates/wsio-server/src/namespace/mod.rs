@@ -31,10 +31,7 @@ use hyper::upgrade::{
 use hyper_util::rt::TokioIo;
 use roaring::RoaringTreemap;
 use serde::Serialize;
-use tokio::{
-    select,
-    time::timeout,
-};
+use tokio::select;
 use tokio_tungstenite::{
     WebSocketStream,
     tungstenite::{
@@ -158,7 +155,7 @@ impl WsIoServerNamespace {
                 biased;
                 () = self.cancel_token.cancelled() => {},
                 // Without a Disconnect packet, which would stop the client from reconnecting after a restart.
-                _ = timeout(self.config.settings.disconnect_timeout, ws_stream.close(None)) => {},
+                _ = tokio::time::timeout(self.config.settings.disconnect_timeout, ws_stream.close(None)) => {},
             }
 
             return;
@@ -185,7 +182,7 @@ impl WsIoServerNamespace {
                 let message = if let Some(idle_timeout) = connection_idle_timeout
                     && connection_clone.is_ready()
                 {
-                    let Ok(message) = timeout(idle_timeout, ws_stream_reader.next()).await else {
+                    let Ok(message) = tokio::time::timeout(idle_timeout, ws_stream_reader.next()).await else {
                         #[cfg(feature = "tracing")]
                         tracing::debug!(connection_id = connection_clone.id(), "server connection idle timeout");
                         break;
@@ -370,7 +367,7 @@ impl WsIoServerNamespace {
             let upgrade_result = select! {
                 biased;
                 () = namespace.cancel_token.cancelled() => return,
-                result = timeout(namespace.config.settings.http_request_upgrade_timeout, on_upgrade) => result,
+                result = tokio::time::timeout(namespace.config.settings.http_request_upgrade_timeout, on_upgrade) => result,
             };
 
             match upgrade_result {
@@ -564,8 +561,8 @@ mod tests {
             },
         },
         test_support::{
+            self,
             TEST_TIMEOUT,
-            ready_connection,
         },
     };
 
@@ -607,10 +604,10 @@ mod tests {
                 assert_eq!(namespace.path(), expected);
                 for lookup in variants {
                     assert!(Arc::ptr_eq(&namespace, &server.of(lookup).unwrap()));
-                    assert!(matches!(
+                    std::assert_matches!(
                         server.new_namespace_builder(lookup).register(),
                         Err(WsIoError::InvalidConfig { .. })
-                    ));
+                    );
                 }
 
                 assert_eq!(server.namespace_count(), 1);
@@ -625,10 +622,10 @@ mod tests {
 
         let namespace = server.new_namespace_builder("/test").register().unwrap();
         for invalid in ["/test/.", "/test//.", "./test", "/test/../test", "/%74est", "/test\0"] {
-            assert!(matches!(
+            std::assert_matches!(
                 server.new_namespace_builder(invalid).register(),
                 Err(WsIoError::InvalidConfig { .. })
-            ));
+            );
 
             assert!(server.of(invalid).is_none(), "{invalid:?}");
             server.remove_namespace(invalid).await;
@@ -641,9 +638,9 @@ mod tests {
         let server = WsIoServer::builder().build().unwrap();
         let first_namespace = server.new_namespace_builder("/first").register().unwrap();
         let second_namespace = server.new_namespace_builder("/second").register().unwrap();
-        let (first, _first_messages) = ready_connection(&first_namespace).await;
-        let (second, _second_messages) = ready_connection(&first_namespace).await;
-        let (third, _third_messages) = ready_connection(&second_namespace).await;
+        let (first, _first_messages) = test_support::ready_connection(&first_namespace).await;
+        let (second, _second_messages) = test_support::ready_connection(&first_namespace).await;
+        let (third, _third_messages) = test_support::ready_connection(&second_namespace).await;
         let only_second = [second.id()].into_iter().collect::<RoaringTreemap>();
 
         first.join(["shared", "shared", "solo"]);
@@ -694,7 +691,7 @@ mod tests {
                 .unwrap();
         });
 
-        let (client, response) = timeout(
+        let (client, response) = tokio::time::timeout(
             TEST_TIMEOUT,
             client_async("ws://localhost/ws.io?namespace=/test", client_io),
         )
@@ -737,7 +734,7 @@ mod tests {
         let (mut client, http_task) = connect_client(&server).await;
         // Reading lets the server's close handshake finish instead of waiting for the disconnect timeout.
         let drain = tokio::task::spawn(async move { while let Some(Ok(_)) = client.next().await {} });
-        timeout(TEST_TIMEOUT, connected.cancelled()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, connected.cancelled()).await.unwrap();
         {
             let mut removal = pin!(server.remove_namespace("/test"));
             assert!(poll!(&mut removal).is_pending());
@@ -746,7 +743,7 @@ mod tests {
         assert_eq!(server.namespace_count(), 0);
         let mut shutdown = pin!(server.shutdown());
         assert!(poll!(&mut shutdown).is_pending());
-        timeout(TEST_TIMEOUT, async {
+        tokio::time::timeout(TEST_TIMEOUT, async {
             while server.0.is_running() {
                 tokio::task::yield_now().await;
             }
@@ -755,18 +752,18 @@ mod tests {
         .unwrap();
 
         assert!(poll!(&mut shutdown).is_pending());
-        assert!(matches!(
+        std::assert_matches!(
             server.new_namespace_builder("/late").register(),
             Err(WsIoError::InvalidState {
                 action: "register namespace",
                 ..
             })
-        ));
+        );
 
         release_close.cancel();
-        timeout(TEST_TIMEOUT, shutdown).await.unwrap();
-        timeout(TEST_TIMEOUT, drain).await.unwrap().unwrap();
-        timeout(TEST_TIMEOUT, http_task).await.unwrap().unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, shutdown).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, drain).await.unwrap().unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, http_task).await.unwrap().unwrap();
     }
 
     #[tokio::test]
@@ -791,11 +788,16 @@ mod tests {
                 .unwrap();
 
             let (mut client, http_task) = connect_client(&server).await;
-            let message = timeout(TEST_TIMEOUT, client.next()).await.unwrap().unwrap().unwrap();
-            assert!(matches!(message, Message::Close(_)), "{message:?}");
+            let message = tokio::time::timeout(TEST_TIMEOUT, client.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+
+            std::assert_matches!(message, Message::Close(_), "{message:?}");
             client.flush().await.unwrap();
-            timeout(TEST_TIMEOUT, closed.cancelled()).await.unwrap();
-            timeout(TEST_TIMEOUT, http_task).await.unwrap().unwrap();
+            tokio::time::timeout(TEST_TIMEOUT, closed.cancelled()).await.unwrap();
+            tokio::time::timeout(TEST_TIMEOUT, http_task).await.unwrap().unwrap();
         }
     }
 
@@ -823,26 +825,36 @@ mod tests {
             .unwrap();
 
         let (mut client, http_task) = connect_client(&server).await;
-        let server_init = timeout(TEST_TIMEOUT, client.next()).await.unwrap().unwrap().unwrap();
-        assert!(matches!(server_init, Message::Binary(_)));
+        let server_init = tokio::time::timeout(TEST_TIMEOUT, client.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+
+        std::assert_matches!(server_init, Message::Binary(_));
 
         let init = WsIoPacketCodec::Msgpack.encode(&WsIoPacket::new_init(None)).unwrap();
-        timeout(TEST_TIMEOUT, client.send(Message::Binary(init)))
+        tokio::time::timeout(TEST_TIMEOUT, client.send(Message::Binary(init)))
             .await
             .unwrap()
             .unwrap();
 
         // Well before the 60-second grace period, so the writer ended the WebSocket itself.
-        let close = timeout(TEST_TIMEOUT, client.next()).await.unwrap().unwrap().unwrap();
-        assert!(matches!(close, Message::Close(_)), "{close:?}");
+        let close = tokio::time::timeout(TEST_TIMEOUT, client.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+
+        std::assert_matches!(close, Message::Close(_), "{close:?}");
         assert_eq!(
-            timeout(TEST_TIMEOUT, closed_rx.recv()).await.unwrap(),
+            tokio::time::timeout(TEST_TIMEOUT, closed_rx.recv()).await.unwrap(),
             Some(()),
             "connection cleanup must run"
         );
 
         drop(client);
-        timeout(TEST_TIMEOUT, http_task).await.unwrap().unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, http_task).await.unwrap().unwrap();
     }
 
     #[tokio::test]
@@ -891,7 +903,12 @@ mod tests {
         async fn next_packet_type(
             client: &mut tokio_tungstenite::WebSocketStream<tokio::io::DuplexStream>,
         ) -> WsIoPacketType {
-            let message = timeout(TEST_TIMEOUT, client.next()).await.unwrap().unwrap().unwrap();
+            let message = tokio::time::timeout(TEST_TIMEOUT, client.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+
             let Message::Binary(bytes) = message else {
                 panic!("expected a ws.io packet, got {message:?}");
             };
@@ -901,41 +918,52 @@ mod tests {
 
         let (mut client, http_task) = connect_client(&server).await;
 
-        assert!(matches!(next_packet_type(&mut client).await, WsIoPacketType::Init));
+        std::assert_matches!(next_packet_type(&mut client).await, WsIoPacketType::Init);
         let init = WsIoPacketCodec::Msgpack.encode(&WsIoPacket::new_init(None)).unwrap();
-        timeout(TEST_TIMEOUT, client.send(Message::Binary(init)))
+        tokio::time::timeout(TEST_TIMEOUT, client.send(Message::Binary(init)))
             .await
             .unwrap()
             .unwrap();
 
-        assert!(matches!(next_packet_type(&mut client).await, WsIoPacketType::Ready));
+        std::assert_matches!(next_packet_type(&mut client).await, WsIoPacketType::Ready);
         let event = WsIoPacketCodec::Msgpack
             .encode(&WsIoPacket::new_event("inflight", None))
             .unwrap();
 
-        timeout(TEST_TIMEOUT, client.send(Message::Binary(event)))
+        tokio::time::timeout(TEST_TIMEOUT, client.send(Message::Binary(event)))
             .await
             .unwrap()
             .unwrap();
 
-        assert_eq!(timeout(TEST_TIMEOUT, started_rx.recv()).await.unwrap(), Some(()));
+        assert_eq!(
+            tokio::time::timeout(TEST_TIMEOUT, started_rx.recv()).await.unwrap(),
+            Some(())
+        );
 
-        timeout(TEST_TIMEOUT, namespace.disconnect_all()).await.unwrap();
-        assert!(matches!(
-            next_packet_type(&mut client).await,
-            WsIoPacketType::Disconnect
-        ));
+        tokio::time::timeout(TEST_TIMEOUT, namespace.disconnect_all())
+            .await
+            .unwrap();
 
-        let close = timeout(TEST_TIMEOUT, client.next()).await.unwrap().unwrap().unwrap();
-        assert!(matches!(close, Message::Close(_)), "{close:?}");
+        std::assert_matches!(next_packet_type(&mut client).await, WsIoPacketType::Disconnect);
+        let close = tokio::time::timeout(TEST_TIMEOUT, client.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+
+        std::assert_matches!(close, Message::Close(_), "{close:?}");
 
         // Reading flushes our Close reply; the server waits for it instead of dropping the TCP
         // connection first, so the stream ends cleanly well before the 60-second grace period.
-        let end = timeout(TEST_TIMEOUT, client.next()).await.unwrap();
+        let end = tokio::time::timeout(TEST_TIMEOUT, client.next()).await.unwrap();
         assert!(end.is_none(), "{end:?}");
-        assert_eq!(timeout(TEST_TIMEOUT, closed_rx.recv()).await.unwrap(), Some((true, 0)));
+        assert_eq!(
+            tokio::time::timeout(TEST_TIMEOUT, closed_rx.recv()).await.unwrap(),
+            Some((true, 0))
+        );
+
         drop(client);
-        timeout(TEST_TIMEOUT, http_task).await.unwrap().unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, http_task).await.unwrap().unwrap();
     }
 
     // Clients never reconnect after a Disconnect packet, so a restart would strand the ones that were connecting.
@@ -966,7 +994,7 @@ mod tests {
                 .unwrap();
         });
 
-        let (mut client, _) = timeout(
+        let (mut client, _) = tokio::time::timeout(
             TEST_TIMEOUT,
             client_async("ws://localhost/ws.io?namespace=/test", client_io),
         )
@@ -974,11 +1002,16 @@ mod tests {
         .unwrap()
         .unwrap();
 
-        let message = timeout(TEST_TIMEOUT, client.next()).await.unwrap().unwrap().unwrap();
-        assert!(matches!(message, Message::Close(_)), "{message:?}");
+        let message = tokio::time::timeout(TEST_TIMEOUT, client.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+
+        std::assert_matches!(message, Message::Close(_), "{message:?}");
         assert_eq!(namespace.connection_count(), 0);
         drop(client);
-        timeout(TEST_TIMEOUT, http_task).await.unwrap().unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, http_task).await.unwrap().unwrap();
     }
 
     #[test]
@@ -1021,18 +1054,32 @@ mod tests {
             .unwrap();
 
         let (mut client, http_task) = connect_client(&server).await;
-        timeout(TEST_TIMEOUT, client.next()).await.unwrap().unwrap().unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, client.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+
         let init = WsIoPacketCodec::Msgpack.encode(&WsIoPacket::new_init(None)).unwrap();
         client.send(Message::Binary(init)).await.unwrap();
         // Ready leaves the server's outgoing queue empty.
-        timeout(TEST_TIMEOUT, client.next()).await.unwrap().unwrap().unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, client.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
 
         client.close(None).await.unwrap();
-        let reply = timeout(TEST_TIMEOUT, client.next()).await.unwrap().unwrap().unwrap();
-        assert!(matches!(reply, Message::Close(None)), "{reply:?}");
-        let end = timeout(TEST_TIMEOUT, client.next()).await.unwrap();
+        let reply = tokio::time::timeout(TEST_TIMEOUT, client.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+
+        std::assert_matches!(reply, Message::Close(None), "{reply:?}");
+        let end = tokio::time::timeout(TEST_TIMEOUT, client.next()).await.unwrap();
         assert!(end.is_none(), "{end:?}");
-        timeout(TEST_TIMEOUT, http_task).await.unwrap().unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, http_task).await.unwrap().unwrap();
     }
 
     #[tokio::test(start_paused = true)]
@@ -1050,10 +1097,20 @@ mod tests {
             .unwrap();
 
         let (mut client, http_task) = connect_client(&server).await;
-        timeout(TEST_TIMEOUT, client.next()).await.unwrap().unwrap().unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, client.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+
         let init = WsIoPacketCodec::Msgpack.encode(&WsIoPacket::new_init(None)).unwrap();
         client.send(Message::Binary(init)).await.unwrap();
-        timeout(TEST_TIMEOUT, client.next()).await.unwrap().unwrap().unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, client.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+
         for _ in 0..3 {
             tokio::time::sleep(idle_timeout * 3 / 5).await;
             client.send(Message::Binary(Bytes::from_static(&[0x01]))).await.unwrap();
@@ -1061,17 +1118,17 @@ mod tests {
 
         assert_eq!(namespace.connection_count(), 1);
         let silent_since = tokio::time::Instant::now();
-        let close = timeout(idle_timeout * 2, client.next())
+        let close = tokio::time::timeout(idle_timeout * 2, client.next())
             .await
             .unwrap()
             .unwrap()
             .unwrap();
 
-        assert!(matches!(close, Message::Close(_)), "{close:?}");
+        std::assert_matches!(close, Message::Close(_), "{close:?}");
         assert_eq!(silent_since.elapsed(), idle_timeout);
 
         drop(client);
-        timeout(TEST_TIMEOUT, http_task).await.unwrap().unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, http_task).await.unwrap().unwrap();
     }
 
     #[tokio::test]
@@ -1098,7 +1155,11 @@ mod tests {
             .unwrap();
 
         let (mut client, http_task) = connect_client(&server).await;
-        let mut init_alive_rx = timeout(TEST_TIMEOUT, started_rx.recv()).await.unwrap().unwrap();
+        let mut init_alive_rx = tokio::time::timeout(TEST_TIMEOUT, started_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+
         assert_eq!(
             init_alive_rx.try_recv(),
             Err(tokio::sync::mpsc::error::TryRecvError::Empty)
@@ -1108,26 +1169,31 @@ mod tests {
 
         // An early Init disarms the watchdog and fails the reader while server Init is still pending.
         let init = WsIoPacketCodec::Msgpack.encode(&WsIoPacket::new_init(None)).unwrap();
-        timeout(TEST_TIMEOUT, client.send(Message::Binary(init)))
+        tokio::time::timeout(TEST_TIMEOUT, client.send(Message::Binary(init)))
             .await
             .unwrap()
             .unwrap();
 
-        assert_eq!(timeout(TEST_TIMEOUT, init_response_rx.recv()).await.unwrap(), Some(()));
+        assert_eq!(
+            tokio::time::timeout(TEST_TIMEOUT, init_response_rx.recv())
+                .await
+                .unwrap(),
+            Some(())
+        );
 
         // Checked before shutdown, whose cancellation would also drop initialization.
         assert_eq!(
-            timeout(TEST_TIMEOUT, init_alive_rx.recv())
+            tokio::time::timeout(TEST_TIMEOUT, init_alive_rx.recv())
                 .await
                 .expect("reader failure must drop pending Init before shutdown"),
             None
         );
 
-        timeout(TEST_TIMEOUT, namespace.shutdown()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, namespace.shutdown()).await.unwrap();
         assert_eq!(namespace.connection_count(), 0);
         assert_eq!(server.connection_count(), 0);
 
         drop(client);
-        timeout(TEST_TIMEOUT, http_task).await.unwrap().unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, http_task).await.unwrap().unwrap();
     }
 }

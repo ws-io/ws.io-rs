@@ -6,13 +6,12 @@ use futures_util::{
 };
 use roaring::RoaringTreemap;
 use serde::Serialize;
-use tokio::time::timeout;
 
 use super::super::WsIoServerNamespace;
 use crate::{
     connection::{
+        self,
         WsIoServerConnection,
-        until_deadline,
     },
     core::{
         error::{
@@ -157,7 +156,7 @@ impl WsIoServerNamespaceBroadcastOperator {
 
         let settings = &self.namespace.config.settings;
         let deadline = tokio::time::Instant::now().checked_add(settings.disconnect_timeout);
-        let Some(Ok(message)) = until_deadline(
+        let Some(Ok(message)) = connection::until_deadline(
             deadline,
             self.namespace.encode_packet_to_message(&WsIoPacket::new_disconnect()),
         )
@@ -215,7 +214,7 @@ impl WsIoServerNamespaceBroadcastOperator {
                 .for_each_concurrent(
                     self.namespace.config.settings.broadcast_concurrency_limit,
                     async |connection| {
-                        if timeout(send_timeout, connection.emit_event_message(message.clone()))
+                        if tokio::time::timeout(send_timeout, connection.emit_event_message(message.clone()))
                             .await
                             .is_err()
                         {
@@ -258,7 +257,6 @@ mod tests {
     use std::time::Duration;
 
     use futures_util::poll;
-    use tokio::time::timeout;
     use tokio_tungstenite::tungstenite::Message;
 
     use super::*;
@@ -266,8 +264,8 @@ mod tests {
         WsIoServer,
         core::packet::WsIoPacketType,
         test_support::{
+            self,
             TEST_TIMEOUT,
-            ready_connection,
         },
     };
 
@@ -283,10 +281,10 @@ mod tests {
 
         let server = WsIoServer::builder().build().unwrap();
         let data = Some(&UnexpectedPayload);
-        assert!(matches!(server.emit("", data).await, Err(WsIoError::EmptyEventName)));
+        std::assert_matches!(server.emit("", data).await, Err(WsIoError::EmptyEventName));
 
         let namespace = server.new_namespace_builder("/test").register().unwrap();
-        let (connection, mut messages) = ready_connection(&namespace).await;
+        let (connection, mut messages) = test_support::ready_connection(&namespace).await;
         connection.join(["room"]);
         let assert_empty_name_errors = async || {
             for result in [
@@ -295,16 +293,12 @@ mod tests {
                 namespace.to(["room"]).emit("", data).await,
                 connection.emit("", data).await,
             ] {
-                assert!(matches!(result, Err(WsIoError::EmptyEventName)));
+                std::assert_matches!(result, Err(WsIoError::EmptyEventName));
             }
         };
 
         assert_empty_name_errors().await;
-
-        assert!(matches!(
-            messages.try_recv(),
-            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
-        ));
+        std::assert_matches!(messages.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty));
 
         connection.cleanup().await;
         server.shutdown().await;
@@ -316,25 +310,25 @@ mod tests {
         let server = WsIoServer::builder().build().unwrap();
         let namespace = server.new_namespace_builder("/test").register().unwrap();
         server.remove_namespace("/test").await;
-        assert!(matches!(
+        std::assert_matches!(
             namespace.emit::<()>("e", None).await,
             Err(WsIoError::InvalidState { action: "emit", .. })
-        ));
+        );
 
         server.shutdown().await;
-        assert!(matches!(
+        std::assert_matches!(
             server.emit::<()>("e", None).await,
             Err(WsIoError::InvalidState { action: "emit", .. })
-        ));
+        );
     }
 
     #[tokio::test]
     async fn room_union_exclusion_and_delivery_are_exactly_once_per_target() {
         let server = WsIoServer::builder().build().unwrap();
         let namespace = server.new_namespace_builder("/test").register().unwrap();
-        let (first, mut first_messages) = ready_connection(&namespace).await;
-        let (second, mut second_messages) = ready_connection(&namespace).await;
-        let (third, mut third_messages) = ready_connection(&namespace).await;
+        let (first, mut first_messages) = test_support::ready_connection(&namespace).await;
+        let (second, mut second_messages) = test_support::ready_connection(&namespace).await;
+        let (third, mut third_messages) = test_support::ready_connection(&namespace).await;
         first.join(["red", "blue"]);
         second.join(["red"]);
         third.join(["blue", "excluded"]);
@@ -377,7 +371,7 @@ mod tests {
         ];
 
         for (operator, expected) in cases {
-            timeout(TEST_TIMEOUT, operator.emit("e", Some(&7_u8)))
+            tokio::time::timeout(TEST_TIMEOUT, operator.emit("e", Some(&7_u8)))
                 .await
                 .unwrap()
                 .unwrap();
@@ -402,7 +396,7 @@ mod tests {
                         .unwrap();
 
                     let packet = namespace.config.settings.packet_codec.decode(&bytes).unwrap();
-                    assert!(matches!(packet.r#type, WsIoPacketType::Event));
+                    std::assert_matches!(packet.r#type, WsIoPacketType::Event);
                     assert_eq!(packet.key.as_deref(), Some("e"));
                     assert_eq!(
                         namespace
@@ -432,7 +426,7 @@ mod tests {
     async fn emit_waits_for_full_queues_and_delivers_in_order() {
         let server = WsIoServer::builder().channel_capacity(1).build().unwrap();
         let namespace = server.new_namespace_builder("/test").register().unwrap();
-        let (connection, mut messages) = ready_connection(&namespace).await;
+        let (connection, mut messages) = test_support::ready_connection(&namespace).await;
         let decode_key = async |message: Message| {
             let Message::Binary(bytes) = message else {
                 panic!("expected event")
@@ -449,7 +443,7 @@ mod tests {
             namespace.config.settings.packet_codec.decode(&bytes).unwrap().key
         };
 
-        timeout(TEST_TIMEOUT, namespace.emit::<()>("first", None))
+        tokio::time::timeout(TEST_TIMEOUT, namespace.emit::<()>("first", None))
             .await
             .unwrap()
             .unwrap();
@@ -457,7 +451,7 @@ mod tests {
         let mut blocked = Box::pin(namespace.emit::<()>("second", None));
         assert!(poll!(&mut blocked).is_pending());
         assert_eq!(decode_key(messages.try_recv().unwrap()).await.as_deref(), Some("first"));
-        timeout(TEST_TIMEOUT, blocked).await.unwrap().unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, blocked).await.unwrap().unwrap();
         assert_eq!(
             decode_key(messages.try_recv().unwrap()).await.as_deref(),
             Some("second")
@@ -476,12 +470,15 @@ mod tests {
             .unwrap();
 
         let namespace = server.new_namespace_builder("/test").register().unwrap();
-        let (full, mut pending) = ready_connection(&namespace).await;
-        let (writable, mut messages) = ready_connection(&namespace).await;
+        let (full, mut pending) = test_support::ready_connection(&namespace).await;
+        let (writable, mut messages) = test_support::ready_connection(&namespace).await;
         full.emit::<()>("queued", None).await.unwrap();
 
         let start = tokio::time::Instant::now();
-        timeout(TEST_TIMEOUT, namespace.disconnect_all()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, namespace.disconnect_all())
+            .await
+            .unwrap();
+
         assert_eq!(start.elapsed(), Duration::from_millis(125));
         assert!(!full.is_ready());
         assert!(!writable.is_ready());
@@ -489,7 +486,7 @@ mod tests {
         let queued = codec.decode(&pending.try_recv().unwrap().into_data()).unwrap();
         assert_eq!(queued.key.as_deref(), Some("queued"));
         let packet = codec.decode(&messages.try_recv().unwrap().into_data()).unwrap();
-        assert!(matches!(packet.r#type, WsIoPacketType::Disconnect));
+        std::assert_matches!(packet.r#type, WsIoPacketType::Disconnect);
         full.cleanup().await;
         writable.cleanup().await;
     }
@@ -501,20 +498,20 @@ mod tests {
         let namespace = server.new_namespace_builder("/test").register().unwrap();
         let codec = &namespace.config.settings.packet_codec;
         for broadcast in [false, true] {
-            let (connection, mut messages) = ready_connection(&namespace).await;
+            let (connection, mut messages) = test_support::ready_connection(&namespace).await;
             if broadcast {
-                timeout(TEST_TIMEOUT, namespace.disconnect_all()).await.unwrap();
+                tokio::time::timeout(TEST_TIMEOUT, namespace.disconnect_all())
+                    .await
+                    .unwrap();
             } else {
-                timeout(TEST_TIMEOUT, connection.disconnect()).await.unwrap();
+                tokio::time::timeout(TEST_TIMEOUT, connection.disconnect())
+                    .await
+                    .unwrap();
             }
 
             assert!(!connection.is_ready(), "broadcast: {broadcast}");
             let packet = codec.decode(&messages.try_recv().unwrap().into_data()).unwrap();
-            assert!(
-                matches!(packet.r#type, WsIoPacketType::Disconnect),
-                "broadcast: {broadcast}"
-            );
-
+            std::assert_matches!(packet.r#type, WsIoPacketType::Disconnect, "broadcast: {broadcast}");
             connection.cleanup().await;
         }
     }
@@ -528,9 +525,9 @@ mod tests {
             .unwrap();
 
         let namespace = server.new_namespace_builder("/test").register().unwrap();
-        let (connection, _messages) = ready_connection(&namespace).await;
+        let (connection, _messages) = test_support::ready_connection(&namespace).await;
         namespace.emit::<()>("fills the queue", None).await.unwrap();
-        timeout(TEST_TIMEOUT, namespace.emit::<()>("times out", None))
+        tokio::time::timeout(TEST_TIMEOUT, namespace.emit::<()>("times out", None))
             .await
             .unwrap()
             .unwrap();

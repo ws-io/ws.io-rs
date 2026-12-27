@@ -303,11 +303,11 @@ mod tests {
     const CODEC: WsIoPacketCodec = WsIoPacketCodec::Cbor;
 
     fn check_size_error<T: std::fmt::Debug>(result: WsIoResult<T>, expected: usize, limit: usize) {
-        assert!(matches!(
+        std::assert_matches!(
             result.unwrap_err(),
             WsIoError::MessageTooLarge { size, limit: actual, limit_name: "max_outgoing_message_size" }
                 if size == expected && actual == limit
-        ));
+        );
     }
 
     fn compare(value: &impl Serialize, limit: usize) {

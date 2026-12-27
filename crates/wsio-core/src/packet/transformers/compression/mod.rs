@@ -278,10 +278,7 @@ impl WsIoPacketCompressionTransformer {
 #[cfg(test)]
 mod tests {
     use futures_util::poll;
-    use tokio::{
-        runtime::Builder,
-        time::timeout,
-    };
+    use tokio::runtime::Builder;
 
     use super::*;
     use crate::test_support::TEST_TIMEOUT;
@@ -375,14 +372,14 @@ mod tests {
                     assert_eq!(encoded[0] & 1 != 0, limit == 128 && compression_threshold == 0);
                     assert_eq!(permissive.decode(encoded.clone()).await.unwrap(), input);
                     for result in [strict.decode(encoded).await, strict.encode(input).await] {
-                        assert!(matches!(
+                        std::assert_matches!(
                             result,
                             Err(WsIoError::MessageTooLarge {
                                 limit: actual_limit,
                                 size: actual_size,
                                 ..
                             }) if actual_limit == limit && actual_size == size
-                        ));
+                        );
                     }
                 }
             }
@@ -418,13 +415,13 @@ mod tests {
                 .unwrap();
 
             let small = Bytes::from(vec![b'a'; 127]);
-            let small_encoded = timeout(TEST_TIMEOUT, transformer.encode(small.clone()))
+            let small_encoded = tokio::time::timeout(TEST_TIMEOUT, transformer.encode(small.clone()))
                 .await
                 .unwrap()
                 .unwrap();
 
             assert_eq!(
-                timeout(TEST_TIMEOUT, transformer.decode(small_encoded))
+                tokio::time::timeout(TEST_TIMEOUT, transformer.decode(small_encoded))
                     .await
                     .unwrap()
                     .unwrap(),
@@ -452,7 +449,7 @@ mod tests {
                 });
             }
 
-            timeout(TEST_TIMEOUT, async {
+            tokio::time::timeout(TEST_TIMEOUT, async {
                 while let Some(result) = tasks.join_next().await {
                     result.unwrap();
                 }
@@ -495,7 +492,7 @@ mod tests {
             });
 
             runtime.block_on(async move {
-                timeout(TEST_TIMEOUT, started_rx).await.unwrap().unwrap();
+                tokio::time::timeout(TEST_TIMEOUT, started_rx).await.unwrap().unwrap();
                 let capacity = transformer.0.blocking_semaphore.available_permits();
                 let mut encoding = Box::pin(transformer.encode(Bytes::from(vec![b'a'; 1024])));
                 assert!(poll!(&mut encoding).is_pending());
@@ -503,8 +500,8 @@ mod tests {
                 assert_eq!(transformer.0.blocking_semaphore.available_permits(), capacity - 1);
 
                 release_tx.send(()).unwrap();
-                timeout(TEST_TIMEOUT, blocker).await.unwrap().unwrap();
-                let permits = timeout(
+                tokio::time::timeout(TEST_TIMEOUT, blocker).await.unwrap().unwrap();
+                let permits = tokio::time::timeout(
                     TEST_TIMEOUT,
                     Arc::clone(&transformer.0.blocking_semaphore).acquire_many_owned(u32::try_from(capacity).unwrap()),
                 )

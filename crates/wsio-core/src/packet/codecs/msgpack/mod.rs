@@ -298,20 +298,20 @@ mod tests {
         let limit = crate::transport::DEFAULT_MAX_OUTGOING_MESSAGE_SIZE;
         let bound = PacketEncodeLimit::Outgoing(limit);
         calls.set(0);
-        assert!(matches!(
+        std::assert_matches!(
             encode_msgpack_event("event", Some(&payload), bound),
             Err(WsIoError::MessageTooLarge { limit: actual_limit, size, .. }) if actual_limit == limit && size == expected_size
-        ));
+        );
 
         assert_eq!(calls.get(), 1);
 
         payload.data.chunks.fail = true;
         calls.set(0);
-        assert!(matches!(
+        std::assert_matches!(
             encode_msgpack_event("event", Some(&payload), bound),
             Err(WsIoError::Codec { operation: WsIoCodecOperation::EncodeData, source })
                 if source.to_string() == "late collection error"
-        ));
+        );
 
         assert_eq!(calls.get(), 1);
     }
@@ -410,10 +410,10 @@ mod tests {
 
         calls.set(0);
         let limit = 32;
-        assert!(matches!(
+        std::assert_matches!(
             encode_msgpack_event("event", Some(&payload), PacketEncodeLimit::Outgoing(limit)),
             Err(WsIoError::MessageTooLarge { limit: 32, size, .. }) if size == expected.len()
-        ));
+        );
 
         assert_eq!(calls.get(), 1);
     }
@@ -458,10 +458,10 @@ mod tests {
             let expected = codec.encode(&packet).unwrap().len();
             data.calls.set(0);
             let limit = PacketEncodeLimit::Outgoing(100);
-            assert!(matches!(
+            std::assert_matches!(
                 codec.encode_builtin_event("e", Some(&data), limit).unwrap(),
                 Err(WsIoError::MessageTooLarge { limit: 100, size, .. }) if size == expected
-            ));
+            );
 
             assert_eq!(data.calls.get(), 1);
 

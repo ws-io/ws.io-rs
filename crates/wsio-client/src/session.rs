@@ -16,13 +16,7 @@ use num_enum::{
     TryFromPrimitive,
 };
 use serde::Serialize;
-use tokio::{
-    select,
-    time::{
-        sleep,
-        timeout,
-    },
-};
+use tokio::select;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
 
@@ -156,7 +150,7 @@ impl WsIoClientSession {
 
         let config = &self.runtime.config;
         let response = if let Some(init_handler) = &config.init_handler {
-            let handler = timeout(
+            let handler = tokio::time::timeout(
                 config.init_handler_timeout,
                 init_handler(Arc::clone(self), packet_data, config),
             );
@@ -255,7 +249,7 @@ impl WsIoClientSession {
 
         // Runs inside the reconnect loop, so a panicking handler must not end that loop.
         if let Some(on_session_close_handler) = &self.runtime.config.on_session_close_handler {
-            match timeout(
+            match tokio::time::timeout(
                 self.runtime.config.on_session_close_handler_timeout,
                 call_catching_unwind(|| on_session_close_handler(Arc::clone(self))),
             )
@@ -341,7 +335,7 @@ impl WsIoClientSession {
     fn start_handshake_timeout(self: &Arc<Self>, state: SessionState, duration: Duration, _packet: &'static str) {
         let session = Arc::clone(self);
         *self.handshake_timeout_task.lock() = Some(tokio::task::spawn(async move {
-            sleep(duration).await;
+            tokio::time::sleep(duration).await;
             if session.state.try_transition(state, SessionState::Closing).is_ok() {
                 #[cfg(feature = "tracing")]
                 tracing::warn!("timed out waiting for server {_packet} packet");
@@ -362,7 +356,7 @@ impl WsIoClientSession {
 
     pub(super) async fn send_heartbeats(&self) {
         loop {
-            sleep(self.runtime.config.ping_interval).await;
+            tokio::time::sleep(self.runtime.config.ping_interval).await;
             if self
                 .send_message(Message::Binary(Bytes::from_static(&[0x01])))
                 .await
@@ -476,15 +470,14 @@ mod tests {
     };
 
     use futures_util::poll;
-    use tokio::time::advance;
 
     use super::*;
     use crate::{
         builder::WsIoClientBuilder,
         core::packet::codecs::WsIoPacketCodec,
         test_support::{
+            self,
             TEST_TIMEOUT,
-            park_until_dropped,
         },
     };
 
@@ -542,29 +535,40 @@ mod tests {
             .build()
             .unwrap();
 
-        timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
-        let _old_attempt = timeout(TEST_TIMEOUT, attempts.recv()).await.unwrap().unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
+        let _old_attempt = tokio::time::timeout(TEST_TIMEOUT, attempts.recv())
+            .await
+            .unwrap()
+            .unwrap();
+
         let (stale_session, _messages) =
             WsIoClientSession::new(Arc::clone(&client.0), client.0.current_run.load_full());
 
-        timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
-        timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, client.connect()).await.unwrap();
 
-        let new_attempt = timeout(TEST_TIMEOUT, attempts.recv()).await.unwrap().unwrap();
+        let new_attempt = tokio::time::timeout(TEST_TIMEOUT, attempts.recv())
+            .await
+            .unwrap()
+            .unwrap();
+
         incoming(&stale_session, WsIoPacket::new_disconnect()).await.unwrap();
         // With the clock paused, sleeping returns only after the spawned stop request has run.
         tokio::time::sleep(Duration::from_millis(1)).await;
         new_attempt.send(()).unwrap();
-        let _retry = timeout(TEST_TIMEOUT, attempts.recv()).await.unwrap().unwrap();
+        let _retry = tokio::time::timeout(TEST_TIMEOUT, attempts.recv())
+            .await
+            .unwrap()
+            .unwrap();
 
-        timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, client.disconnect()).await.unwrap();
     }
 
     async fn ready(session: &Arc<WsIoClientSession>, messages: &mut tokio::sync::mpsc::Receiver<Message>) {
         session.start_init_timeout();
         incoming(session, WsIoPacket::new_init(None)).await.unwrap();
         let packet = decode_message(session, &messages.try_recv().unwrap()).await;
-        assert!(matches!(packet.r#type, WsIoPacketType::Init));
+        std::assert_matches!(packet.r#type, WsIoPacketType::Init);
         incoming(session, WsIoPacket::new_ready()).await.unwrap();
     }
 
@@ -586,44 +590,48 @@ mod tests {
         let mut event_queue = None;
 
         session.start_init_timeout();
-        assert!(matches!(
+        std::assert_matches!(
             incoming(&session, WsIoPacket::new_ready()).await,
             Err(WsIoError::Protocol(_))
-        ));
+        );
 
         incoming_with_queue(&session, event(1), &mut event_queue).await.unwrap();
         incoming(&session, WsIoPacket::new_init(None)).await.unwrap();
         assert_eq!(session.state.get(), SessionState::AwaitingReady);
         messages.try_recv().unwrap();
         incoming_with_queue(&session, event(2), &mut event_queue).await.unwrap();
-        assert!(matches!(
+        std::assert_matches!(
             incoming(&session, WsIoPacket::new_init(None)).await,
             Err(WsIoError::Protocol(_))
-        ));
+        );
 
         incoming(&session, WsIoPacket::new_ready()).await.unwrap();
         assert!(session.is_ready());
-        assert!(matches!(
+        std::assert_matches!(
             incoming(&session, WsIoPacket::new_ready()).await,
             Err(WsIoError::Protocol(_))
-        ));
+        );
 
         incoming_with_queue(&session, event(3), &mut event_queue).await.unwrap();
 
-        assert_eq!(timeout(TEST_TIMEOUT, events.recv()).await.unwrap(), Some(3));
+        assert_eq!(
+            tokio::time::timeout(TEST_TIMEOUT, events.recv()).await.unwrap(),
+            Some(3)
+        );
+
         assert_eq!(events.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty));
         session.close();
         assert!(session.reserve_event_slot().await.is_none());
 
-        assert!(matches!(
+        std::assert_matches!(
             incoming(&session, WsIoPacket::new_init(None)).await,
             Err(WsIoError::Protocol(_))
-        ));
+        );
 
-        assert!(matches!(
+        std::assert_matches!(
             incoming(&session, WsIoPacket::new_ready()).await,
             Err(WsIoError::Protocol(_))
-        ));
+        );
 
         session.cleanup().await;
         assert_eq!(session.state.get(), SessionState::Closed);
@@ -645,7 +653,7 @@ mod tests {
                 messages.try_recv().unwrap();
             }
 
-            timeout(Duration::from_secs(3), session.cancel_token.cancelled())
+            tokio::time::timeout(Duration::from_secs(3), session.cancel_token.cancelled())
                 .await
                 .unwrap();
 
@@ -655,7 +663,7 @@ mod tests {
 
         let (session, mut messages) = new_session(configure);
         ready(&session, &mut messages).await;
-        advance(Duration::from_secs(3)).await;
+        tokio::time::advance(Duration::from_secs(3)).await;
         tokio::task::yield_now().await;
         assert!(session.is_ready());
         assert!(!session.cancel_token.is_cancelled());
@@ -683,21 +691,21 @@ mod tests {
             });
 
             session.start_init_timeout();
-            let error = timeout(TEST_TIMEOUT, incoming(&session, WsIoPacket::new_init(None)))
+            let error = tokio::time::timeout(TEST_TIMEOUT, incoming(&session, WsIoPacket::new_init(None)))
                 .await
                 .unwrap()
                 .unwrap_err();
 
             if stalls {
-                assert!(matches!(
+                std::assert_matches!(
                     error,
                     WsIoError::Timeout {
                         operation: "init handler",
                         ..
                     }
-                ));
+                );
             } else {
-                assert!(matches!(error, WsIoError::Handler { handler: "init", .. }));
+                std::assert_matches!(error, WsIoError::Handler { handler: "init", .. });
             }
 
             assert!(!session.is_ready());
@@ -716,14 +724,14 @@ mod tests {
         });
 
         let error = incoming(&session, WsIoPacket::new_init(None)).await.unwrap_err();
-        assert!(matches!(
+        std::assert_matches!(
             error,
             WsIoError::MessageTooLarge {
                 limit: 32,
                 limit_name: "max_outgoing_message_size",
                 size: 71,
             }
-        ));
+        );
 
         assert_eq!(messages.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty));
         assert!(!session.is_ready());
@@ -754,7 +762,7 @@ mod tests {
         assert!(poll!(&mut init).is_pending());
         started_rx.try_recv().unwrap();
         session.close();
-        timeout(TEST_TIMEOUT, init).await.unwrap().unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, init).await.unwrap().unwrap();
         // Only this test and the registered handler closure still hold it.
         assert_eq!(Arc::strong_count(&handler_alive), 2);
         assert_eq!(messages.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty));
@@ -765,20 +773,16 @@ mod tests {
     #[tokio::test]
     async fn session_emit_requires_ready_and_fails_once_the_session_closes() {
         let (session, mut messages) = new_session(|builder| builder);
-        assert!(matches!(
+        std::assert_matches!(
             session.emit("e", Some(&1_u8)).await,
             Err(WsIoError::InvalidState { action: "emit", .. })
-        ));
+        );
 
         ready(&session, &mut messages).await;
-        assert!(matches!(
-            session.emit("", Some(&1_u8)).await,
-            Err(WsIoError::EmptyEventName)
-        ));
-
+        std::assert_matches!(session.emit("", Some(&1_u8)).await, Err(WsIoError::EmptyEventName));
         session.emit("e", Some(&1_u8)).await.unwrap();
         let packet = decode_message(&session, &messages.try_recv().unwrap()).await;
-        assert!(matches!(packet.r#type, WsIoPacketType::Event));
+        std::assert_matches!(packet.r#type, WsIoPacketType::Event);
         assert_eq!(packet.key.as_deref(), Some("e"));
         assert_eq!(packet.data.as_deref(), Some([1].as_slice()));
 
@@ -786,10 +790,10 @@ mod tests {
         let mut blocked = Box::pin(session.emit("e", Some(&3_u8)));
         assert!(poll!(&mut blocked).is_pending());
         session.close();
-        assert!(matches!(
-            timeout(TEST_TIMEOUT, blocked).await.unwrap(),
+        std::assert_matches!(
+            tokio::time::timeout(TEST_TIMEOUT, blocked).await.unwrap(),
             Err(WsIoError::InvalidState { action: "emit", .. })
-        ));
+        );
 
         let queued = decode_message(&session, &messages.try_recv().unwrap()).await;
         assert_eq!(queued.data.as_deref(), Some([2].as_slice()));
@@ -814,18 +818,28 @@ mod tests {
         let event = || WsIoPacket::new_event("e", None);
         let mut event_queue = None;
         incoming_with_queue(&session, event(), &mut event_queue).await.unwrap();
-        timeout(TEST_TIMEOUT, starts.recv()).await.unwrap().unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, starts.recv())
+            .await
+            .unwrap()
+            .unwrap();
+
         incoming_with_queue(&session, event(), &mut event_queue).await.unwrap();
 
         let mut blocked = Box::pin(incoming_with_queue(&session, event(), &mut event_queue));
         assert!(poll!(&mut blocked).is_pending());
         session.close();
         session.close();
-        timeout(TEST_TIMEOUT, blocked).await.unwrap().unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, blocked).await.unwrap().unwrap();
         assert!(session.cancel_token.is_cancelled());
         messages.try_recv().unwrap();
-        assert!(timeout(TEST_TIMEOUT, waiting_for_slot).await.unwrap().is_none());
-        timeout(TEST_TIMEOUT, session.cleanup()).await.unwrap();
+        assert!(
+            tokio::time::timeout(TEST_TIMEOUT, waiting_for_slot)
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        tokio::time::timeout(TEST_TIMEOUT, session.cleanup()).await.unwrap();
         assert_eq!(starts.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty));
     }
 
@@ -865,15 +879,23 @@ mod tests {
 
         let mut event_queue = None;
         incoming_with_queue(&session, event(), &mut event_queue).await.unwrap();
-        timeout(TEST_TIMEOUT, started_rx.recv()).await.unwrap().unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, started_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+
         incoming_with_queue(&session, event(), &mut event_queue).await.unwrap();
         let mut blocked = Box::pin(incoming_with_queue(&session, event(), &mut event_queue));
         assert!(poll!(&mut blocked).is_pending());
 
         release.add_permits(1);
-        timeout(TEST_TIMEOUT, blocked).await.unwrap().unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, blocked).await.unwrap().unwrap();
         for _ in 0..2 {
-            timeout(TEST_TIMEOUT, started_rx.recv()).await.unwrap().unwrap();
+            tokio::time::timeout(TEST_TIMEOUT, started_rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+
             release.add_permits(1);
         }
 
@@ -898,7 +920,7 @@ mod tests {
         let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel();
         let (alive_tx, mut alive_rx) = tokio::sync::mpsc::unbounded_channel();
         let id = session.runtime.event_registry.on("e", move |_, _: Arc<()>| {
-            park_until_dropped(started_tx.clone(), alive_tx.clone())
+            test_support::park_until_dropped(started_tx.clone(), alive_tx.clone())
         });
 
         let mut event_queue = None;
@@ -906,10 +928,14 @@ mod tests {
             .await
             .unwrap();
 
-        timeout(TEST_TIMEOUT, started_rx.recv()).await.unwrap().unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, started_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+
         session.runtime.event_registry.off_by_handler_id("e", id);
         assert!(!session.cancel_token.is_cancelled());
-        timeout(TEST_TIMEOUT, session.cleanup()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, session.cleanup()).await.unwrap();
         assert!(session.cancel_token.is_cancelled());
         assert_eq!(
             alive_rx.try_recv(),
@@ -969,10 +995,13 @@ mod tests {
 
         incoming(&session, WsIoPacket::new_event("e", None)).await.unwrap();
         for _ in 0..2 {
-            timeout(TEST_TIMEOUT, started_rx.recv()).await.unwrap().unwrap();
+            tokio::time::timeout(TEST_TIMEOUT, started_rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
         }
 
-        timeout(TEST_TIMEOUT, session.cleanup()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, session.cleanup()).await.unwrap();
         assert_eq!(
             closed_rx.recv().await,
             Some(0),
@@ -998,7 +1027,7 @@ mod tests {
             });
 
             let started = tokio::time::Instant::now();
-            timeout(TEST_TIMEOUT, session.cleanup()).await.unwrap();
+            tokio::time::timeout(TEST_TIMEOUT, session.cleanup()).await.unwrap();
             let expected = if panics { Duration::ZERO } else { Duration::from_secs(1) };
             assert_eq!(started.elapsed(), expected, "panics: {panics}");
             assert_eq!(session.state.get(), SessionState::Closed, "panics: {panics}");
@@ -1043,11 +1072,17 @@ mod tests {
         );
 
         incoming(&session, WsIoPacket::new_ready()).await.unwrap();
-        assert!(timeout(TEST_TIMEOUT, ready_rx.recv()).await.unwrap().unwrap());
-        assert!(matches!(
+        assert!(
+            tokio::time::timeout(TEST_TIMEOUT, ready_rx.recv())
+                .await
+                .unwrap()
+                .unwrap()
+        );
+
+        std::assert_matches!(
             incoming(&session, WsIoPacket::new_ready()).await,
             Err(WsIoError::Protocol(_))
-        ));
+        );
 
         session.cleanup().await;
         assert_eq!(ready_rx.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty));
@@ -1058,10 +1093,20 @@ mod tests {
         let (session, _) = new_session(|builder| builder);
         let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel();
         let (alive_tx, mut alive_rx) = tokio::sync::mpsc::unbounded_channel();
-        session.spawn_task(park_until_dropped(started_tx, alive_tx));
-        timeout(TEST_TIMEOUT, started_rx.recv()).await.unwrap().unwrap();
+        session.spawn_task(test_support::park_until_dropped(started_tx, alive_tx));
+        tokio::time::timeout(TEST_TIMEOUT, started_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+
         session.close();
-        assert!(timeout(TEST_TIMEOUT, alive_rx.recv()).await.unwrap().is_none());
+        assert!(
+            tokio::time::timeout(TEST_TIMEOUT, alive_rx.recv())
+                .await
+                .unwrap()
+                .is_none()
+        );
+
         session.cleanup().await;
     }
 
@@ -1083,7 +1128,13 @@ mod tests {
 
             // The watchdog holds the session's last sender until its task is dropped.
             let start = tokio::time::Instant::now();
-            assert!(timeout(TEST_TIMEOUT, messages.recv()).await.unwrap().is_none());
+            assert!(
+                tokio::time::timeout(TEST_TIMEOUT, messages.recv())
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+
             assert_eq!(start.elapsed(), Duration::ZERO);
             assert!(watchdog_abort.is_finished());
         }

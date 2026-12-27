@@ -30,14 +30,7 @@ use serde::{
     Serialize,
     de::DeserializeOwned,
 };
-use tokio::{
-    select,
-    time::{
-        sleep,
-        timeout,
-        timeout_at,
-    },
-};
+use tokio::select;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
 
@@ -311,7 +304,7 @@ impl WsIoServerConnection {
         let result = select! {
             biased;
             () = self.cancel_token.cancelled() => return Err(WsIoError::invalid_state(operation, self.state.get())),
-            result = timeout(duration, future) => result,
+            result = tokio::time::timeout(duration, future) => result,
         };
 
         result.unwrap_or_else(|_| {
@@ -367,7 +360,7 @@ impl WsIoServerConnection {
 
         let on_close_handler = self.on_close_handler.lock().take();
         if let Some(on_close_handler) = on_close_handler {
-            match timeout(
+            match tokio::time::timeout(
                 self.namespace.config.settings.on_close_handler_timeout,
                 call_catching_unwind(|| on_close_handler(Arc::clone(self))),
             )
@@ -470,7 +463,7 @@ impl WsIoServerConnection {
 
             let connection = Arc::clone(self);
             *init_timeout_task = Some(tokio::task::spawn(async move {
-                sleep(connection.namespace.config.settings.init_response_timeout).await;
+                tokio::time::sleep(connection.namespace.config.settings.init_response_timeout).await;
                 // Excludes `handle_init_packet`, which leaves AwaitingInit through the same atomic transition.
                 if connection
                     .state
@@ -744,7 +737,7 @@ static NEXT_CONNECTION_ID: AtomicU64 = AtomicU64::new(0);
 /// Callers pass no deadline when `checked_add` overflows, for example with `Duration::MAX`.
 pub(crate) async fn until_deadline<F: Future>(deadline: Option<tokio::time::Instant>, future: F) -> Option<F::Output> {
     match deadline {
-        Some(deadline) => timeout_at(deadline, future).await.ok(),
+        Some(deadline) => tokio::time::timeout_at(deadline, future).await.ok(),
         None => Some(future.await),
     }
 }
@@ -760,10 +753,7 @@ mod tests {
     use anyhow::bail;
     use async_trait::async_trait;
     use futures_util::poll;
-    use tokio::{
-        sync::Semaphore,
-        time::advance,
-    };
+    use tokio::sync::Semaphore;
 
     use super::*;
     use crate::{
@@ -860,7 +850,7 @@ mod tests {
         messages.try_recv().unwrap();
         incoming(connection, WsIoPacket::new_init(None)).await.unwrap();
         let packet = decode_message(connection, &messages.try_recv().unwrap()).await;
-        assert!(matches!(packet.r#type, WsIoPacketType::Ready));
+        std::assert_matches!(packet.r#type, WsIoPacketType::Ready);
     }
 
     #[tokio::test]
@@ -872,14 +862,14 @@ mod tests {
         });
 
         let error = connection.init().await.unwrap_err();
-        assert!(matches!(
+        std::assert_matches!(
             error,
             WsIoError::MessageTooLarge {
                 limit: 32,
                 limit_name: "max_outgoing_message_size",
                 size: 71,
             }
-        ));
+        );
 
         assert_eq!(messages.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty));
         assert!(!connection.is_ready());
@@ -957,23 +947,23 @@ mod tests {
 
         let mut event_queue = None;
 
-        assert!(matches!(
+        std::assert_matches!(
             incoming(&connection, WsIoPacket::new_init(None)).await,
             Err(WsIoError::Protocol(_))
-        ));
+        );
 
         // Ready is a server-to-client packet: receiving it must not activate a server connection.
         incoming(&connection, WsIoPacket::new_ready()).await.unwrap();
         assert_eq!(connection.state.get(), ConnectionState::Created);
         connection.init().await.unwrap();
         messages.try_recv().unwrap();
-        assert!(matches!(
+        std::assert_matches!(
             connection.init().await,
             Err(WsIoError::InvalidState {
                 action: "init connection",
                 ..
             })
-        ));
+        );
 
         incoming_with_queue(&connection, event(1), &mut event_queue)
             .await
@@ -983,27 +973,31 @@ mod tests {
         messages.try_recv().unwrap();
         assert!(connection.is_ready());
         assert_eq!(connection.namespace.connection_count(), 1);
-        assert!(matches!(
+        std::assert_matches!(
             incoming(&connection, WsIoPacket::new_init(None)).await,
             Err(WsIoError::Protocol(_))
-        ));
+        );
 
         incoming_with_queue(&connection, event(2), &mut event_queue)
             .await
             .unwrap();
 
-        assert_eq!(timeout(TEST_TIMEOUT, events.recv()).await.unwrap(), Some(2));
+        assert_eq!(
+            tokio::time::timeout(TEST_TIMEOUT, events.recv()).await.unwrap(),
+            Some(2)
+        );
+
         assert_eq!(events.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty));
         connection.close();
-        assert!(matches!(
+        std::assert_matches!(
             connection.emit("e", None::<&()>).await,
             Err(WsIoError::InvalidState { action: "emit", .. })
-        ));
+        );
 
-        assert!(matches!(
+        std::assert_matches!(
             incoming(&connection, WsIoPacket::new_init(None)).await,
             Err(WsIoError::Protocol(_))
-        ));
+        );
 
         connection.cleanup().await;
         assert_eq!(connection.namespace.connection_count(), 0);
@@ -1029,11 +1023,14 @@ mod tests {
         let handshake =
             tokio::task::spawn(async move { incoming(&connection_clone, WsIoPacket::new_init(None)).await });
 
-        assert_eq!(timeout(TEST_TIMEOUT, started_rx.recv()).await.unwrap(), Some(()));
+        assert_eq!(
+            tokio::time::timeout(TEST_TIMEOUT, started_rx.recv()).await.unwrap(),
+            Some(())
+        );
 
         assert_eq!(connection.state.get(), ConnectionState::Initiating);
         assert_eq!(connection.namespace.connection_count(), 0);
-        timeout(TEST_TIMEOUT, connection.namespace.emit::<()>("before-ready", None))
+        tokio::time::timeout(TEST_TIMEOUT, connection.namespace.emit::<()>("before-ready", None))
             .await
             .unwrap()
             .unwrap();
@@ -1041,23 +1038,28 @@ mod tests {
         assert_eq!(messages.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty));
 
         release.add_permits(1);
-        timeout(TEST_TIMEOUT, handshake).await.unwrap().unwrap().unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, handshake)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+
         assert!(connection.is_ready());
         assert_eq!(connection.namespace.connection_count(), 1);
         let ready = decode_message(&connection, &messages.try_recv().unwrap()).await;
-        assert!(matches!(ready.r#type, WsIoPacketType::Ready));
+        std::assert_matches!(ready.r#type, WsIoPacketType::Ready);
 
-        timeout(TEST_TIMEOUT, connection.namespace.emit::<()>("after-ready", None))
+        tokio::time::timeout(TEST_TIMEOUT, connection.namespace.emit::<()>("after-ready", None))
             .await
             .unwrap()
             .unwrap();
 
         let event = decode_message(&connection, &messages.try_recv().unwrap()).await;
-        assert!(matches!(event.r#type, WsIoPacketType::Event));
+        std::assert_matches!(event.r#type, WsIoPacketType::Event);
         assert_eq!(event.key.as_deref(), Some("after-ready"));
         assert_eq!(messages.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty));
 
-        timeout(TEST_TIMEOUT, connection.cleanup()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, connection.cleanup()).await.unwrap();
         assert_eq!(connection.namespace.connection_count(), 0);
     }
 
@@ -1068,7 +1070,7 @@ mod tests {
 
         connection.init().await.unwrap();
         messages.try_recv().unwrap();
-        timeout(TEST_TIMEOUT, connection.cancel_token.cancelled())
+        tokio::time::timeout(TEST_TIMEOUT, connection.cancel_token.cancelled())
             .await
             .unwrap();
 
@@ -1078,7 +1080,7 @@ mod tests {
             new_connection(|builder| builder.init_response_timeout(Duration::from_secs(1)));
 
         ready(&connection, &mut messages).await;
-        advance(Duration::from_secs(2)).await;
+        tokio::time::advance(Duration::from_secs(2)).await;
         tokio::task::yield_now().await;
         assert!(connection.is_ready());
         assert!(!connection.cancel_token.is_cancelled());
@@ -1142,11 +1144,14 @@ mod tests {
                 });
 
                 let error = if matches!(stage, SetupStage::InitRequest) {
-                    timeout(TEST_TIMEOUT, connection.init()).await.unwrap().unwrap_err()
+                    tokio::time::timeout(TEST_TIMEOUT, connection.init())
+                        .await
+                        .unwrap()
+                        .unwrap_err()
                 } else {
                     connection.init().await.unwrap();
                     messages.try_recv().unwrap();
-                    timeout(TEST_TIMEOUT, incoming(&connection, WsIoPacket::new_init(None)))
+                    tokio::time::timeout(TEST_TIMEOUT, incoming(&connection, WsIoPacket::new_init(None)))
                         .await
                         .unwrap()
                         .unwrap_err()
@@ -1200,13 +1205,13 @@ mod tests {
 
         connection.init().await.unwrap();
         messages.try_recv().unwrap();
-        assert!(matches!(
+        std::assert_matches!(
             incoming(&connection, WsIoPacket::new_init(None)).await,
             Err(WsIoError::InvalidState {
                 action: "activate connection",
                 ..
             })
-        ));
+        );
 
         assert_eq!(connection.state.get(), ConnectionState::Closing);
         assert_eq!(connection.namespace.connection_count(), 0);
@@ -1235,13 +1240,13 @@ mod tests {
         assert!(poll!(&mut handshake).is_pending());
         let mut alive_rx = started_rx.try_recv().unwrap();
         connection.close();
-        assert!(matches!(
-            timeout(TEST_TIMEOUT, handshake).await.unwrap(),
+        std::assert_matches!(
+            tokio::time::timeout(TEST_TIMEOUT, handshake).await.unwrap(),
             Err(WsIoError::InvalidState {
                 action: "on_connect handler",
                 ..
             })
-        ));
+        );
 
         assert_eq!(
             alive_rx.try_recv(),
@@ -1273,15 +1278,22 @@ mod tests {
             .await
             .unwrap();
 
-        timeout(TEST_TIMEOUT, starts.recv()).await.unwrap().unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, starts.recv())
+            .await
+            .unwrap()
+            .unwrap();
+
         incoming_with_queue(&connection, event(), &mut event_queue)
             .await
             .unwrap();
 
         let mut blocked = Box::pin(incoming_with_queue(&connection, event(), &mut event_queue));
         assert!(poll!(&mut blocked).is_pending());
-        timeout(TEST_TIMEOUT, connection.disconnect()).await.unwrap();
-        timeout(TEST_TIMEOUT, blocked).await.unwrap().unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, connection.disconnect())
+            .await
+            .unwrap();
+
+        tokio::time::timeout(TEST_TIMEOUT, blocked).await.unwrap().unwrap();
         assert!(connection.cancel_token.is_cancelled());
         connection.cleanup().await;
         assert_eq!(
@@ -1337,7 +1349,11 @@ mod tests {
             .await
             .unwrap();
 
-        timeout(TEST_TIMEOUT, started_rx.recv()).await.unwrap().unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, started_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+
         incoming_with_queue(&connection, event(), &mut event_queue)
             .await
             .unwrap();
@@ -1346,9 +1362,13 @@ mod tests {
         assert!(poll!(&mut blocked).is_pending());
 
         release.add_permits(1);
-        timeout(TEST_TIMEOUT, blocked).await.unwrap().unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, blocked).await.unwrap().unwrap();
         for _ in 0..2 {
-            timeout(TEST_TIMEOUT, started_rx.recv()).await.unwrap().unwrap();
+            tokio::time::timeout(TEST_TIMEOUT, started_rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+
             release.add_permits(1);
         }
 
@@ -1402,10 +1422,13 @@ mod tests {
 
         incoming(&connection, WsIoPacket::new_event("e", None)).await.unwrap();
         for _ in 0..2 {
-            timeout(TEST_TIMEOUT, started_rx.recv()).await.unwrap().unwrap();
+            tokio::time::timeout(TEST_TIMEOUT, started_rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
         }
 
-        timeout(TEST_TIMEOUT, connection.cleanup()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, connection.cleanup()).await.unwrap();
         assert_eq!(
             closed_rx.recv().await,
             Some(0),
@@ -1431,7 +1454,7 @@ mod tests {
         });
 
         assert!(!connection.cancel_token.is_cancelled());
-        timeout(TEST_TIMEOUT, connection.cleanup()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, connection.cleanup()).await.unwrap();
         assert!(connection.cancel_token.is_cancelled());
 
         connection.cleanup().await;
@@ -1452,7 +1475,7 @@ mod tests {
         rooms.sort_unstable();
         assert_eq!(rooms, [Arc::from("a"), Arc::from("c")]);
 
-        timeout(TEST_TIMEOUT, connection.cleanup()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, connection.cleanup()).await.unwrap();
         assert!(!connection.is_in_room("a"));
         assert_eq!(connection.joined_rooms(), Vec::<Arc<str>>::new());
     }
@@ -1534,7 +1557,7 @@ mod tests {
         });
 
         let started = tokio::time::Instant::now();
-        timeout(TEST_TIMEOUT, connection.cleanup()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, connection.cleanup()).await.unwrap();
         assert_eq!(started.elapsed(), Duration::from_secs(1));
         assert_eq!(connection.state.get(), ConnectionState::Closed);
     }
@@ -1613,15 +1636,18 @@ mod tests {
 
         messages.try_recv().unwrap();
         assert_eq!(
-            timeout(TEST_TIMEOUT, ready_rx.recv()).await.unwrap().unwrap(),
+            tokio::time::timeout(TEST_TIMEOUT, ready_rx.recv())
+                .await
+                .unwrap()
+                .unwrap(),
             (true, 1)
         );
 
         assert_eq!(*order.lock().unwrap(), ["init", "middleware", "connect"]);
-        assert!(matches!(
+        std::assert_matches!(
             incoming(&connection, WsIoPacket::new_init(None)).await,
             Err(WsIoError::Protocol(_))
-        ));
+        );
 
         connection.cleanup().await;
         assert_eq!(ready_rx.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty));
@@ -1648,18 +1674,28 @@ mod tests {
             tokio::task::spawn(async move { incoming(&connection_clone, WsIoPacket::new_init(None)).await });
 
         // Setup callbacks have finished, so only the registration check can still refuse the connection.
-        assert_eq!(timeout(TEST_TIMEOUT, started_rx.recv()).await.unwrap(), Some(()));
-        timeout(TEST_TIMEOUT, connection.namespace().shutdown()).await.unwrap();
+        assert_eq!(
+            tokio::time::timeout(TEST_TIMEOUT, started_rx.recv()).await.unwrap(),
+            Some(())
+        );
+
+        tokio::time::timeout(TEST_TIMEOUT, connection.namespace().shutdown())
+            .await
+            .unwrap();
+
         release.add_permits(1);
-        let error = timeout(TEST_TIMEOUT, handshake).await.unwrap().unwrap().unwrap_err();
-        assert!(
-            matches!(
-                error,
-                WsIoError::InvalidState {
-                    action: "initialize connection",
-                    ..
-                }
-            ),
+        let error = tokio::time::timeout(TEST_TIMEOUT, handshake)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err();
+
+        std::assert_matches!(
+            error,
+            WsIoError::InvalidState {
+                action: "initialize connection",
+                ..
+            },
             "{error:?}"
         );
 
@@ -1681,7 +1717,13 @@ mod tests {
         drop(connection);
 
         let start = tokio::time::Instant::now();
-        assert!(timeout(TEST_TIMEOUT, messages.recv()).await.unwrap().is_none());
+        assert!(
+            tokio::time::timeout(TEST_TIMEOUT, messages.recv())
+                .await
+                .unwrap()
+                .is_none()
+        );
+
         assert_eq!(start.elapsed(), Duration::ZERO);
         assert!(watchdog.is_finished());
     }
