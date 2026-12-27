@@ -3,6 +3,7 @@ use anyhow::{
     ensure,
 };
 use bytes::Bytes;
+use num_enum::TryFromPrimitive;
 
 use crate::error::{
     WsIoError,
@@ -25,7 +26,7 @@ pub(in super::super) fn check_original_length(size: usize) -> WsIoResult<u32> {
 }
 
 #[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, TryFromPrimitive)]
 pub(super) enum WsIoPacketCompressionAlgorithm {
     Zstd = 1,
     Lz4 = 2,
@@ -76,10 +77,9 @@ impl WsIoPacketCompressionFrameHeader {
             "unsupported ws.io compression frame version"
         );
 
-        let algorithm = match (descriptor & COMPRESSION_ALGORITHM_MASK) >> COMPRESSION_ALGORITHM_SHIFT {
-            1 => WsIoPacketCompressionAlgorithm::Zstd,
-            2 => WsIoPacketCompressionAlgorithm::Lz4,
-            algorithm => bail!("unsupported ws.io compression algorithm: {algorithm}"),
+        let algorithm_id = (descriptor & COMPRESSION_ALGORITHM_MASK) >> COMPRESSION_ALGORITHM_SHIFT;
+        let Ok(algorithm) = WsIoPacketCompressionAlgorithm::try_from(algorithm_id) else {
+            bail!("unsupported ws.io compression algorithm: {algorithm_id}");
         };
 
         Ok(Self {
@@ -150,10 +150,10 @@ mod tests {
         assert_eq!(header.to_bytes(), [0x22, 0xff, 0xff, 0xff, 0xff]);
 
         let size = limit + 1;
-        assert!(matches!(
+        std::assert_matches!(
             WsIoPacketCompressionFrameHeader::new(algorithm, size),
             Err(WsIoError::MessageTooLarge { limit: actual_limit, size: actual_size, .. })
                 if actual_limit == limit && actual_size == size
-        ));
+        );
     }
 }

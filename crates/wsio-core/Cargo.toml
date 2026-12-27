@@ -84,8 +84,16 @@ packet-codec-cbor = [
 ]
 
 packet-codec-postcard = ["dep:postcard"]
-packet-transformer-lz4 = ["dep:lz4_flex"]
-packet-transformer-zstd = ["dep:zstd"]
+packet-transformer-lz4 = [
+  "dep:lz4_flex",
+  "dep:num_enum",
+]
+
+packet-transformer-zstd = [
+  "dep:num_enum",
+  "dep:zstd",
+]
+
 tracing = ["dep:tracing"]
 
 # =============================================================================
@@ -103,6 +111,7 @@ erased-serde = "0.4.12"
 foldhash = "0.2.0"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 lz4_flex = { version = "1.0.0", default-features = false, features = ["std"], optional = true }
+num_enum = { version = "0.7.6", optional = true }
 parking_lot = "0.13.0"
 postcard = { version = "1.2.0", default-features = false, features = ["use-std"], optional = true }
 rmp = "0.8.15"
