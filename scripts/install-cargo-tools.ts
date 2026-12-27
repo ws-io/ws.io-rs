@@ -26,7 +26,7 @@ const sourceCrates = ['cargo-edit'];
 // Mordant lives in tools/mordant of the Bun repository, so the rev is a Bun commit.
 // Pin it with its build toolchain; it links against rustc internals of that exact nightly (tools/mordant/rust-toolchain).
 const mordantRepo = 'https://github.com/oven-sh/bun';
-const mordantRev = 'e48351a2b386ace05f0f30d330a0de3b5391d8c0';
+const mordantRev = '4c1005024cb7b234f5c80df719ae8f8ad3aa5f2a';
 const mordantToolchain = 'nightly-2026-11-14';
 
 new Command()
