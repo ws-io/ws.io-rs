@@ -1,12 +1,12 @@
 import { runParsed } from '@kikiutils/scripts-kit/exec';
-import { Path } from '@kikiutils/shared/classes/path';
+import { getLlvmBinDir } from '@kikiutils/scripts-kit/linux/llvm';
 
 import {
     llvmMajor,
     windowsMsvcTarget,
 } from '../constants/windows-msvc';
 
-const llvmBinDir = new Path(`/usr/lib/llvm-${llvmMajor}/bin`);
+const llvmBinDir = getLlvmBinDir(llvmMajor);
 
 /**
  * For cargo commands cargo-xwin cannot wrap, such as Dylint: the variables `cargo xwin env` would export, applied to prepareWindowsMsvcEnv. Unset
