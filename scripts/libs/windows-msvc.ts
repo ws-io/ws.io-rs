@@ -6,6 +6,8 @@ import {
     windowsMsvcTarget,
 } from '../constants/windows-msvc';
 
+import { withToolchainLibraries } from './toolchain';
+
 const llvmBinDir = getLlvmBinDir(llvmMajor);
 
 /**
@@ -26,10 +28,8 @@ export async function loadWindowsMsvcEnv() {
         if (exported) env[exported[1]!] = unquoteShellWord(exported[2]!);
     }
 
-    // Linking host-side tools such as Dylint's lint libraries needs the toolchain's own libraries, which cargo xwin env leaves out.
-    const { stdout: sysroot } = await runParsed({ env })`rustc --print sysroot`;
-    env.LIBRARY_PATH = `${sysroot}/lib${env.LIBRARY_PATH ? `:${env.LIBRARY_PATH}` : ''}`;
-    return env;
+    // cargo xwin env leaves the toolchain's own libraries out.
+    return await withToolchainLibraries(env);
 }
 
 /** The environment for cargo-xwin: LLVM's clang-cl, lld-link and llvm-lib first on PATH, ahead of other versions or compiler wrappers. */
