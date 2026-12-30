@@ -22,8 +22,8 @@
   },
   "dependencies": {
     "@commander-js/extra-typings": "^15.1.0",
-    "@inquirer/prompts": "^10.0.2",
-    "@kikiutils/shared": "^26.0.0",
+    "@inquirer/prompts": "^10.0.3",
+    "@kikiutils/shared": "^26.1.0",
     "axios": "^1.23.0",
     "commander": "^15.1.0",
     "execa": "^10.2.1",

@@ -33,4 +33,4 @@ Scripts that take user path arguments don't `cd`; build paths as `"${SCRIPT_DIR}
 
 - Never put secrets in command-line arguments or logs.
 - Verify downloads by SHA-256 (`downloadVerified`): pinned versions hard-code the hash; for latest, resolve the concrete version first, then verify the upstream checksum (GitHub releases: `downloadGithubReleaseAsset`).
-- New files and directories get an explicit mode; when modifying an existing file, omit `mode` to keep its permissions (`updateTextFile`).
+- New files and directories get an explicit mode; when modifying an existing file, omit `mode` to keep its permissions (`updateTextFile`). For a file that may or may not exist, pass `createMode` to `replaceFile`.
