@@ -56,7 +56,8 @@ export async function prepareWindowsMsvcEnv() {
 function unquoteShellWord(word: string) {
     let result = '';
     for (const [
-        , unquoted,
+        ,
+        unquoted,
         singleQuoted,
         doubleQuoted,
     ] of word.matchAll(/([^'"]+)|'([^']*)'|"((?:[^"\\]|\\.)*)"/g)) result += unquoted ?? singleQuoted ?? doubleQuoted!.replaceAll(/\\(.)/g, '$1');
