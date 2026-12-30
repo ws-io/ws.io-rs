@@ -79,6 +79,10 @@ export async function configureAptRepository(repository: AptRepository) {
     }
 }
 
+export async function getPackageVersion(name: string) {
+    return (await runParsed`dpkg-query --show --showformat ${`\${Version}`} ${name}`).stdout;
+}
+
 /** Whether a configured source offers the package; the index must be current. */
 export async function hasAptCandidate(name: string) {
     const { stdout } = await runParsed`apt-cache policy ${name}`;
