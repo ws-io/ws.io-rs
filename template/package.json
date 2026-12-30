@@ -20,7 +20,7 @@
     "@commander-js/extra-typings": "^15.1.0",
     "@kikiutils/eslint-config": "^12.7.0",
     "@kikiutils/scripts-kit": "workspace:*",
-    "@kikiutils/shared": "^26.0.0",
+    "@kikiutils/shared": "^26.1.0",
     "@kikiutils/tsconfigs": "^8.1.1",
     "@types/bun": "^1.5.0",
     "commander": "^15.1.0",
