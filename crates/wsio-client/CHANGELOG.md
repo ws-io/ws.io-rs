@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.3.2 - 2026-12-31T11:07:23Z
+
+[compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-client-v1.3.1...wsio-client-v1.3.2)
+
+### 🏡 Chore
+
+- upgrade deps ([d4e98a6](https://github.com/ws-io/ws.io-rs/commit/d4e98a699074450a379d3a343911f98f799cbf1b))
+
+### 🩹 Fixes
+
+- log why handling a received packet failed ([ad652f7](https://github.com/ws-io/ws.io-rs/commit/ad652f742897098272fc1b28bf055ab157e18ef7))
+- *(client)* log failed connection attempts as warnings ([1911cfb](https://github.com/ws-io/ws.io-rs/commit/1911cfb58288e207487e7ac5e1f39c75f5ffc99f))
+
 ## 1.3.1 - 2026-12-27T07:07:20Z
 
 [compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-client-v1.3.0...wsio-client-v1.3.1)

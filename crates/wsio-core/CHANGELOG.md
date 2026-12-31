@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.0.7 - 2026-12-31T11:07:23Z
+
+[compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-core-v2.0.6...wsio-core-v2.0.7)
+
+### 🏡 Chore
+
+- upgrade deps ([d4e98a6](https://github.com/ws-io/ws.io-rs/commit/d4e98a699074450a379d3a343911f98f799cbf1b))
+
 ## 2.0.6 - 2026-12-27T07:07:20Z
 
 [compare changes](https://github.com/ws-io/ws.io-rs/compare/wsio-core-v2.0.5...wsio-core-v2.0.6)
