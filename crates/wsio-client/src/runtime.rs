@@ -172,7 +172,7 @@ impl WsIoClientRuntime {
                 .await
                 .inspect_err(|_err| {
                     #[cfg(feature = "tracing")]
-                    tracing::debug!(
+                    tracing::warn!(
                         error = _err as &(dyn std::error::Error + 'static),
                         "client connection attempt failed"
                     );
@@ -291,18 +291,14 @@ impl WsIoClientRuntime {
 
         let connection_attempt = async {
             let result = match self.config.connect_timeout {
-                Some(duration) => tokio::time::timeout(duration, websocket_handshake).await.map_err(|_| {
-                    #[cfg(feature = "tracing")]
-                    tracing::warn!(
-                        timeout_ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX),
-                        "WebSocket connection timed out"
-                    );
-
-                    WsIoError::Timeout {
-                        operation: "WebSocket connection",
-                        timeout: duration,
-                    }
-                })?,
+                Some(duration) => {
+                    tokio::time::timeout(duration, websocket_handshake)
+                        .await
+                        .map_err(|_| WsIoError::Timeout {
+                            operation: "WebSocket connection",
+                            timeout: duration,
+                        })?
+                },
                 None => websocket_handshake.await,
             };
 
