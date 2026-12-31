@@ -11,6 +11,7 @@ import { Path } from '@kikiutils/shared/classes/path';
 import { execa } from 'execa';
 
 import { windowsMsvcTarget } from './constants/windows-msvc';
+import { withToolchainLibraries } from './libs/toolchain';
 import { loadWindowsMsvcEnv } from './libs/windows-msvc';
 
 type Env = Record<string, string | undefined>;
@@ -212,13 +213,8 @@ async function setupTarget(target: Target): Promise<{ env: Env; targetArgs: stri
         };
     }
 
-    // Linking Dylint's lint libraries needs the toolchain's own libraries.
-    const { stdout: sysroot } = await runParsed({ cwd: rootDir })`rustc --print sysroot`;
     return {
-        env: {
-            ...process.env,
-            LIBRARY_PATH: `${sysroot}/lib${process.env.LIBRARY_PATH ? `:${process.env.LIBRARY_PATH}` : ''}`,
-        },
+        env: await withToolchainLibraries(process.env),
         targetArgs: [],
     };
 }

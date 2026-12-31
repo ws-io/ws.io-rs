@@ -1,12 +1,14 @@
 import { runParsed } from '@kikiutils/scripts-kit/exec';
-import { Path } from '@kikiutils/shared/classes/path';
+import { getLlvmBinDir } from '@kikiutils/scripts-kit/linux/llvm';
 
 import {
     llvmMajor,
     windowsMsvcTarget,
 } from '../constants/windows-msvc';
 
-const llvmBinDir = new Path(`/usr/lib/llvm-${llvmMajor}/bin`);
+import { withToolchainLibraries } from './toolchain';
+
+const llvmBinDir = getLlvmBinDir(llvmMajor);
 
 /**
  * For cargo commands cargo-xwin cannot wrap, such as Dylint: the variables `cargo xwin env` would export, applied to prepareWindowsMsvcEnv. Unset
@@ -26,10 +28,8 @@ export async function loadWindowsMsvcEnv() {
         if (exported) env[exported[1]!] = unquoteShellWord(exported[2]!);
     }
 
-    // Linking host-side tools such as Dylint's lint libraries needs the toolchain's own libraries, which cargo xwin env leaves out.
-    const { stdout: sysroot } = await runParsed({ env })`rustc --print sysroot`;
-    env.LIBRARY_PATH = `${sysroot}/lib${env.LIBRARY_PATH ? `:${env.LIBRARY_PATH}` : ''}`;
-    return env;
+    // cargo xwin env leaves the toolchain's own libraries out.
+    return await withToolchainLibraries(env);
 }
 
 /** The environment for cargo-xwin: LLVM's clang-cl, lld-link and llvm-lib first on PATH, ahead of other versions or compiler wrappers. */
@@ -56,7 +56,8 @@ export async function prepareWindowsMsvcEnv() {
 function unquoteShellWord(word: string) {
     let result = '';
     for (const [
-        , unquoted,
+        ,
+        unquoted,
         singleQuoted,
         doubleQuoted,
     ] of word.matchAll(/([^'"]+)|'([^']*)'|"((?:[^"\\]|\\.)*)"/g)) result += unquoted ?? singleQuoted ?? doubleQuoted!.replaceAll(/\\(.)/g, '$1');

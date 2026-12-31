@@ -17,8 +17,7 @@ new Command()
 
 assertRoot();
 await updateAptIndex();
-const llvm = await configureLlvmRepository(llvmMajor);
-if (llvm.added) logger.info(`Added the apt.llvm.org LLVM ${llvmMajor} repository.`);
+await configureLlvmRepository(llvmMajor);
 
 logger.info(`Installing LLVM ${llvmMajor} and Ninja...`);
 // cargo-xwin generates CMake toolchains for the Ninja generator.

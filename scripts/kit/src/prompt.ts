@@ -1,9 +1,9 @@
 // eslint-disable-next-line scripts-kit/restricted-syntax -- This is the wrapper the rule points to.
 import {
     checkbox,
-    confirm as confirmPrompt,
     input,
     password,
+    select,
 } from '@inquirer/prompts';
 
 interface ConfirmOptions {
@@ -27,7 +27,7 @@ interface ResolveValueOptions {
     default?: string | undefined;
     env?: string;
     message: string;
-    /** With false, nothing given and an empty answer resolve to undefined instead of failing. */
+    /** With false, nothing given and an empty answer resolve to undefined instead of failing; a prompt with `choices` always gives an answer. */
     required?: boolean;
     secret?: boolean;
     validate?: (value: string) => string | undefined;
@@ -65,14 +65,24 @@ export function assertInteractive(hint: string, yes?: boolean) {
 }
 
 export async function confirm({
-    default: defaultAnswer,
+    default: defaultAnswer = true,
     message,
     yes,
 }: ConfirmOptions) {
     if (yes) return true;
     assertInteractive(`pass --yes to agree to: ${message}`);
-    return await confirmPrompt({
+    return await select({
         default: defaultAnswer,
+        choices: [
+            {
+                name: 'Yes',
+                value: true,
+            },
+            {
+                name: 'No',
+                value: false,
+            },
+        ],
         message,
     });
 }
@@ -99,18 +109,25 @@ export async function resolveValue({
 }: ResolveValueOptions) {
     const check = (answer: string) => choices && !choices.includes(answer) ? `Choose one of ${choices.join(', ')}.` : validate?.(answer);
     const ask = async () => {
-        const prompt = choices ? `${message} (${choices.join(', ')})` : message;
+        if (choices) {
+            return await select({
+                default: defaultValue ?? choices[0]!,
+                choices,
+                message,
+            });
+        }
+
         const validateAnswer = (answer: string) => answer ? check(answer) ?? true : required ? 'Required.' : true;
         if (secret) {
             return await password({
-                message: prompt,
+                message,
                 validate: validateAnswer,
             });
         }
 
         return await input({
             default: defaultValue,
-            message: prompt,
+            message,
             validate: validateAnswer,
         });
     };

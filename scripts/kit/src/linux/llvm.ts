@@ -1,3 +1,7 @@
+import { Path } from '@kikiutils/shared/classes/path';
+
+import { logger } from '../logger';
+
 import {
     configureAptRepository,
     hasAptCandidate,
@@ -38,8 +42,14 @@ export async function configureLlvmRepository(major: number) {
         throw error;
     }
 
+    logger.info(`Added the apt.llvm.org LLVM ${major} repository.`);
     return {
         added: true,
         name,
     };
+}
+
+/** Where the Debian and Ubuntu packages, apt.llvm.org's included, put the tools of LLVM <major> under their unversioned names. */
+export function getLlvmBinDir(major: number) {
+    return new Path(`/usr/lib/llvm-${major}/bin`);
 }
