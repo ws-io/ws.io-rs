@@ -3,11 +3,16 @@ name: Test
 on:
   # push:
   #   tags:
-  #     - v*
+  #     - {{crate}}-v*
   workflow_dispatch: null
 
 permissions:
   contents: read
+
+# Tags released together point at the same commit; test it once.
+concurrency:
+  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.sha }}
 
 jobs:
   test:
