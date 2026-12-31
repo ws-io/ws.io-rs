@@ -334,12 +334,9 @@ impl WsIoClientRuntime {
             let mut event_queue = None;
             let _cancel_on_read_exit = cancel_on_read_exit;
             while let Some(message) = ws_stream_reader.next().await {
-                let packet_handling_failed = match message {
-                    Ok(Message::Binary(bytes)) => session_clone
-                        .handle_incoming_packet(bytes, &mut event_queue)
-                        .await
-                        .is_err(),
-                    Ok(Message::Text(_)) => true,
+                let result = match message {
+                    Ok(Message::Binary(bytes)) => session_clone.handle_incoming_packet(bytes, &mut event_queue).await,
+                    Ok(Message::Text(_)) => Err(WsIoError::Protocol("Received text message".to_owned())),
                     Ok(Message::Close(_)) => {
                         session_clone.close();
                         #[cfg(feature = "tracing")]
@@ -355,9 +352,16 @@ impl WsIoClientRuntime {
                     _ => continue,
                 };
 
-                if packet_handling_failed {
+                if let Err(_err) = result {
+                    // Packets still in flight when the session closes are expected to fail.
                     #[cfg(feature = "tracing")]
-                    tracing::debug!("WebSocket read task stopped after packet handling error");
+                    if !session_clone.cancel_token().is_cancelled() {
+                        tracing::warn!(
+                            error = &_err as &(dyn std::error::Error + 'static),
+                            "failed to handle server packet; closing session"
+                        );
+                    }
+
                     break;
                 }
             }

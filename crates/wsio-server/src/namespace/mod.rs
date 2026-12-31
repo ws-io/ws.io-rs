@@ -56,7 +56,10 @@ use crate::{
     WsIoServer,
     connection::WsIoServerConnection,
     core::{
-        error::WsIoResult,
+        error::{
+            WsIoError,
+            WsIoResult,
+        },
         packet::WsIoPacket,
         traits::task::spawner::TaskSpawner,
         transport::{
@@ -197,12 +200,11 @@ impl WsIoServerNamespace {
                     break;
                 };
 
-                let packet_handling_failed = match message {
+                let result = match message {
                     // Single-byte client heartbeats refresh the idle timeout.
-                    Ok(Message::Binary(bytes)) if bytes.len() != 1 => connection_clone
-                        .handle_incoming_packet(bytes, &mut event_queue)
-                        .await
-                        .is_err(),
+                    Ok(Message::Binary(bytes)) if bytes.len() != 1 => {
+                        connection_clone.handle_incoming_packet(bytes, &mut event_queue).await
+                    },
                     Ok(Message::Close(_)) => {
                         connection_clone.close();
                         #[cfg(feature = "tracing")]
@@ -219,15 +221,16 @@ impl WsIoServerNamespace {
                         tracing::debug!(connection_id = connection_clone.id(), error = %_err, "server read task failed");
                         break;
                     },
-                    Ok(Message::Text(_)) => true,
-                    _ => false,
+                    Ok(Message::Text(_)) => Err(WsIoError::Protocol("Received text message".to_owned())),
+                    _ => Ok(()),
                 };
 
-                if packet_handling_failed {
+                if let Err(_err) = result {
                     #[cfg(feature = "tracing")]
                     tracing::debug!(
                         connection_id = connection_clone.id(),
-                        "server read task stopped after packet handling error"
+                        error = &_err as &(dyn std::error::Error + 'static),
+                        "failed to handle client packet; closing connection"
                     );
 
                     break;

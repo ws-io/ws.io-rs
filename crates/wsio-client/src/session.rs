@@ -138,8 +138,6 @@ impl WsIoClientSession {
         self.state
             .try_transition(SessionState::AwaitingInit, SessionState::Initiating)
             .map_err(|error| {
-                #[cfg(feature = "tracing")]
-                tracing::debug!(state = ?error.actual, "received init packet in invalid client session state");
                 WsIoError::Protocol(format!("Received init packet in invalid state: {:?}", error.actual))
             })?;
 
@@ -163,8 +161,6 @@ impl WsIoClientSession {
             };
 
             let Ok(result) = handler_result else {
-                #[cfg(feature = "tracing")]
-                tracing::warn!("client init handler timed out");
                 return Err(WsIoError::Timeout {
                     operation: "init handler",
                     timeout: config.init_handler_timeout,
@@ -196,8 +192,6 @@ impl WsIoClientSession {
         self.state
             .try_transition(SessionState::AwaitingReady, SessionState::Ready)
             .map_err(|error| {
-                #[cfg(feature = "tracing")]
-                tracing::debug!(state = ?error.actual, "received ready packet in invalid client session state");
                 WsIoError::Protocol(format!("Received ready packet in invalid state: {:?}", error.actual))
             })?;
 
@@ -304,14 +298,7 @@ impl WsIoClientSession {
         let (packet, decoded_len) = {
             let config = &self.runtime.config;
             let decoded_packet = config.packet_transformer.decode(encoded_packet).await?;
-            let packet = config.packet_codec.decode(&decoded_packet).inspect_err(|_err| {
-                #[cfg(feature = "tracing")]
-                tracing::debug!(
-                    error = _err as &(dyn std::error::Error + 'static),
-                    "failed to decode server packet"
-                );
-            })?;
-
+            let packet = config.packet_codec.decode(&decoded_packet)?;
             (packet, decoded_packet.len())
         };
 

@@ -218,13 +218,6 @@ impl WsIoServerConnection {
         self.state
             .try_transition(ConnectionState::AwaitingInit, ConnectionState::Initiating)
             .map_err(|error| {
-                #[cfg(feature = "tracing")]
-                tracing::debug!(
-                    connection_id = self.id,
-                    state = ?error.actual,
-                    "received init packet in invalid server connection state"
-                );
-
                 WsIoError::Protocol(format!("Received init packet in invalid state: {:?}", error.actual))
             })?;
 
@@ -415,15 +408,7 @@ impl WsIoServerConnection {
         let (packet, decoded_len) = {
             let settings = &self.namespace.config.settings;
             let decoded_packet = settings.packet_transformer.decode(encoded_packet).await?;
-            let packet = settings.packet_codec.decode(&decoded_packet).inspect_err(|_err| {
-                #[cfg(feature = "tracing")]
-                tracing::debug!(
-                    connection_id = self.id,
-                    error = _err as &(dyn std::error::Error + 'static),
-                    "failed to decode client packet"
-                );
-            })?;
-
+            let packet = settings.packet_codec.decode(&decoded_packet)?;
             (packet, decoded_packet.len())
         };
 
